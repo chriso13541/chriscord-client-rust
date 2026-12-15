@@ -1,0 +1,28 @@
+[package]
+name = "chriscord-client-rust"
+version = "0.0.2"
+edition = "2021"
+rust-version = "1.87"
+description = "Native Rust desktop client for Chriscord servers"
+publish = false
+
+[[bin]]
+name = "chriscord-rust"
+path = "src/main.rs"
+
+# No crates on purpose: everything comes from std and the system libraries
+# listed in build.rs (the ones a GTK desktop already has loaded).
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+# The crypto is far too slow unoptimised (unlocking would take a minute).
+[profile.dev]
+opt-level = 1
+[profile.test]
+opt-level = 2

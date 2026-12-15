@@ -1,0 +1,68 @@
+package main
+import ("bytes";"crypto/ed25519";"crypto/rand";"encoding/base64";"encoding/hex";"encoding/json";"fmt";mr "math/rand";"os";"sort";"strings";"time";"crypto/cipher";"golang.org/x/crypto/chacha20poly1305";"bufio")
+// The quantum-safe half needs circl (not here): no ML-DSA in these logs.
+func pqSigFields(ed25519.PrivateKey, []byte) (a, b, c string) { return }
+func pqKeyBound(a, b, c string) bool { return false }
+func pqPinnedIs(a, b string) bool { return true }
+func pqVerifyWith(a string, m []byte, s string) bool { return false }
+func pqIdentityOf(string) (*int, bool) { return nil, false }
+func pqVerify64(*int, []byte, string) bool { return false }
+func ident(seed []byte, name string) textIdentity { p := ed25519.NewKeyFromSeed(seed); id := textIdentity{idPriv: p, idHex: hex.EncodeToString(p.Public().(ed25519.PublicKey)), me: name}; id.encPriv, id.encPub = encKeyFromSeed(seed); id.pqDK, _ = pqKeyFromSeed(seed); return id }
+func bot() {
+	var m struct { Token string; Link string; Bot struct { Cert BotCert; Permissions uint64 } }
+	if json.NewDecoder(os.Stdin).Decode(&m) != nil { fmt.Println("no bot was made"); os.Exit(1) }
+	_, c, err := ParseBotToken(m.Token); if err == nil { err = c.Check() }
+	if err != nil || fmt.Sprint(*c) != fmt.Sprint(m.Bot.Cert) { fmt.Println("FAILED: Go refuses the bot:", err); os.Exit(1) }
+	l, err := ParseBotAddLink(m.Link); if err != nil || l.Permissions != 65541 { fmt.Println("FAILED: Go refuses the bot's link:", err); os.Exit(1) }
+	fmt.Println("Go takes a bot made here: certificate, token and link")
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "bot" { bot(); return }
+	w := bufio.NewWriter(os.Stdout); defer w.Flush(); out := func(v any) { b, _ := json.Marshal(v); w.Write(b); w.WriteByte('\n') }
+	rnd := mr.New(mr.NewSource(time.Now().UnixNano())); h := hex.EncodeToString
+	if len(os.Args) > 1 { // open what Rust sealed
+		sc := bufio.NewScanner(os.Stdin); sc.Buffer(nil, 1<<26)
+		for sc.Scan() { f := strings.SplitN(sc.Text(), " ", 6); a, b := []byte(nil), []byte(nil); a, _ = hex.DecodeString(f[0]); b, _ = hex.DecodeString(f[1]); A, B := ident(a, "a"), ident(b, "b")
+			k, cl, err := openBox(B, A.idHex, A.encPub, "board é", 7, f[2]); if err != nil || cl { fmt.Println("FAIL box", err); os.Exit(1) }
+			g, blob, ok := parseText(f[3]); p, err := openText(k, "board é", g, blob); pub, _ := hex.DecodeString(p.K); sig, _ := hex.DecodeString(p.S)
+			if !ok || err != nil || !ed25519.Verify(pub, msgSigMessage("board é", g, p.U, p.T, msgSigFiles(p.A), msgSigPreviewOf(p.L)), sig) { fmt.Println("FAIL text", ok, err); os.Exit(1) }
+			file, _ := hex.DecodeString(f[4]); data, _ := hex.DecodeString(f[5]); ae, _ := chacha20poly1305.New(k); size := int64(len(data)); var got bytes.Buffer
+			if !bytes.Equal(file[:8], fileMagic[:]) || int64(len(file)) != paddedCipherSize(size, 0) { fmt.Println("FAIL file's size or header", len(file), size); os.Exit(1) }
+			if err := decryptChunks(&got, bytes.NewReader(file[8:]), ae, size, 0, fileChunks(size)-1, 0, size-1); err != nil || !bytes.Equal(got.Bytes(), data) { fmt.Println("FAIL file", size, err); os.Exit(1) } }
+		fmt.Println("go opened everything rust sealed"); return
+	}
+	for i := 0; i < 60; i++ {
+		a, b := make([]byte, 32), make([]byte, 32); rand.Read(a); rand.Read(b); A, B := ident(a, "Zoë <&>  "), ident(b, "b"); key := make([]byte, 32); rand.Read(key)
+		box, err := sealBox(A, B.idHex, B.encPub, B.pqDK.EncapsulationKey(), "bo\tard", i+1, key); if err != nil { panic(err) }
+		c, _ := boxCipher(A.encPriv, B.encPub, "bo\tard", i+1, A.idHex, B.idHex, A.encPub, B.encPub); n := make([]byte, 12); rand.Read(n); old := base64.StdEncoding.EncodeToString(append(n, c.Seal(nil, n, key, nil)...))
+		p := textPlain{U: A.me, T: "héllo\n\"<b>& 🦀\x01", RH: "abc"}; if i%2 == 0 { p.A = []fileMeta{{URL: "/api/files/x.e2ee", Name: "né.png", Mime: "image/png", Size: 1234567890123, Key: "a2V5", Spoiler: i%4 == 0, W: 3, H: 4}, {Name: "gone", Missing: true}} }
+		if i%3 == 0 { p.L = &textLinkPreview{U: "https://x/é", T: "t", I: "data:"} }
+		signPlain(&p, "bo\tard", i+1, A); text, _ := sealPlain(key, "bo\tard", i+1, p)
+		size := []int{0, 1, 65535, 65536, 65537, 200000}[i%6]; data := make([]byte, size); rand.Read(data); fk, _ := func() ([]byte, cipher.AEAD) { k := make([]byte, 32); rand.Read(k); return k, nil }(); ae, _ := chacha20poly1305.New(fk); var enc bytes.Buffer; encryptFile(&enc, bytes.NewReader(data), ae, 0)
+		out(map[string]any{"op": "seal", "seed": h(b), "from": A.idHex, "from_x": h(A.encPub[:]), "gen": i + 1, "box": box, "old": old, "key": h(key), "text": text, "want": p.T, "me_x": h(B.encPub[:]), "ek": h(B.pqDK.EncapsulationKey().Bytes()),
+			"join": h(joinMessage("cert:x", "AB", "CD")), "boxmsg": h(boxSigMessage("b", 4, "AA", "bb", box)), "fkey": h(fk), "size": size, "file": h(enc.Bytes()), "data": h(data)})
+	}
+	// Random member lists: mostly sensible changes, some wrong in every way.
+	for n := 0; n < 400; n++ {
+		var ks []ed25519.PrivateKey; for i := 0; i < 8; i++ { _, k, _ := ed25519.GenerateKey(rand.Reader); ks = append(ks, k) }
+		pub := func(i int) string { return hex.EncodeToString(ks[i].Public().(ed25519.PublicKey)) }
+		boards := []string{"b1", "b2", "b3"}; kinds := []string{"member", "member", "bot", "plugin"}
+		pol := func() *RosterPolicy { return &RosterPolicy{Approvers: []string{"owner", "managers"}[rnd.Intn(2)], Need: []string{"1", "n", "majority"}[rnd.Intn(3)], N: rnd.Intn(4)} }
+		op := newRosterOp("", pub(0), opStart); op.Policy = pol(); op.Members = []RosterMember{{Key: pub(0), Kind: "member"}, {Key: pub(1), Kind: "member", Name: "é"}, {Key: pub(2), Kind: kinds[rnd.Intn(4)]}}; if rnd.Intn(2) == 0 { op.Managers = []string{pub(1)} }
+		op.Access = []RosterAccess{{Board: "b1", All: true}, {Board: "b2", Readers: []string{pub(1)}}}; e, _ := makeRosterEntry(op, ks[0]); es := []RosterEntry{e}; id := op.ID; last := op.ID
+		for i := 0; i < 40; i++ {
+			by := rnd.Intn(8); if rnd.Intn(3) > 0 { by = rnd.Intn(2) }; t, f := true, false; bp := []*bool{nil, &t, &f}[rnd.Intn(3)]; k := pub(rnd.Intn(8)); b := boards[rnd.Intn(3)]
+			op := newRosterOp(id, pub(by), []string{opAdd, opAdd, opAdd, opRemove, opAccess, opAccess, opManager, opManager, opPolicy, opInvite, opJoin, opJoin, opUninvite, opOwner, opPQOnly, "what"}[rnd.Intn(16)]); op.Key = k; op.Name = []string{"", "n", "a\nb", strings.Repeat("x", 65)}[max(0, rnd.Intn(40)-36)]
+			switch op.Op { case opAdd: op.Kind = kinds[rnd.Intn(4)]; if rnd.Intn(2) == 0 { op.Boards = []string{b} }; case opAccess: op.Board = b; op.All = bp; if rnd.Intn(2) == 0 { op.Add = []string{k} }; if rnd.Intn(2) == 0 { op.Remove = []string{pub(rnd.Intn(8))} }
+			case opManager: op.On = bp; case opPolicy: op.Policy = pol(); case opInvite: op.Invite = &RosterInvite{Key: k, Uses: rnd.Intn(3), Expires: []int64{0, 5, op.At + 100}[rnd.Intn(3)], Boards: []string{b}}; case opPQOnly: if rnd.Intn(6) > 0 { op.Op = opAdd; op.Kind = "member" } }
+			switch rnd.Intn(40) { case 0: op.Roster = "x"; case 1: op.ID = last; case 2: op.V = 2; case 3: op.By = strings.ToUpper(op.By) }
+			last = op.ID; e, _ := makeRosterEntry(op, ks[by]); for j := rnd.Intn(4); j > 0; j-- { s := rnd.Intn(8); if rnd.Intn(2) == 0 { s = rnd.Intn(2) }; e.sign(ks[s]) }; if rnd.Intn(2) == 0 { for j := range ks { if pub(j) == op.Key { e.sign(ks[j]) } } }
+			switch rnd.Intn(40) { case 0: e.Body = strings.Replace(e.Body, `"op"`, `"Op"`, 1); e.Sigs = nil; e.sign(ks[by]); case 1: e.Body = strings.Replace(e.Body, `{`, `{"zzz":1,`, 1); e.Sigs = nil; e.sign(ks[by]); case 2: e.Sigs[0].Sig = e.Sigs[0].Sig[2:]; case 3: e.Body = strings.Replace(e.Body, `"v":1`, `"v":1.0`, 1); e.Sigs = nil; e.sign(ks[by]); case 4: e.Body = strings.Replace(e.Body, `"v":1`, `"note":null,"v":1`, 1); e.Sigs = nil; e.sign(ks[by]); case 5: e.Sigs[0].Key = strings.ToUpper(e.Sigs[0].Key) }
+			es = append(es, e)
+		}
+		r, err := BuildRoster(es); m := map[string]any{"op": "roster", "entries": es, "bad": err != nil}
+		if err == nil { var can []string; for _, b := range boards { for i := range ks { if r.CanRead(pub(i), b) { can = append(can, b+pub(i)[:8]) } } }; sort.Strings(can); m["head"], m["applied"], m["rejected"], m["can"], m["owner"], m["members"] = r.Head, r.Applied, len(r.Rejected), strings.Join(can, " "), r.Owner, len(r.Members) }
+		out(m)
+	}
+}

@@ -1,0 +1,13 @@
+chriscord-client-rust includes:
+
+  OpenMoji (assets/OpenMoji.ttf) — https://openmoji.org, CC BY-SA 4.0, see
+  licenses/openmoji-LICENSE.txt. Unpacked from the Go client's
+  OpenMoji-color-glyf_colr_0.woff2, with the glyph names left out. The emoji
+  list (assets/emoji.txt) is from OpenMoji's too.
+
+  Material Symbols (src/ui/icons.rs) — Google, Apache License 2.0, see
+  licenses/material-symbols-LICENSE.txt.
+
+It links, and doesn't include, these system libraries: OpenSSL, Xlib, Cairo,
+Pango, GLib, GDK-PixBuf and Fontconfig; and, if they're there, GTK 3,
+libwebp and Enchant.
