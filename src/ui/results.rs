@@ -236,7 +236,7 @@ impl App {
 
     pub fn results_panel(&mut self, a: Rect) {
         let pane = self.pane();
-        self.g.rect(a, pane);
+        self.tint(a, pane);
         self.g.rect(r(a.x, a.y, 1.0, a.h), line());
         let mut s = std::mem::take(&mut self.x.res);
         let (x, w) = (a.x + 12.0, a.w - 22.0);

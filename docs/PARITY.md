@@ -32,6 +32,7 @@
   retrying and the server's size limit. Encrypted here, names only in the message
 - The emoji picker with search and recents, a server's own emoji, the sticker picker
 - Members: online, away, invisible, games, custom statuses (and setting yours), nicknames
+- The server rail, and putting it away
 - The server's banner (animated too) and its card: what it's about, its owner, its version
 - Profile cards: banner, colour, bio with links, what they're doing, their key and what
   chriscord.app says about it, imported people, your status and server nickname
@@ -105,6 +106,13 @@ A picture that's changing size is drawn from a copy of about the right size with
 scaler (3 ms for 900 × 680), then once with the careful one when it stops. Pictures are
 unpacked on a thread of their own, and each GIF's frames on another, two ahead (`moving.rs`),
 so a long one takes no more memory than its file and a few frames.
+
+Drawing is never faster than the screen: input that comes quicker (a touchpad's, every few
+ms) is added up, and each frame moves as far as that's got to. On Windows each frame waits for
+the desktop's. The background picture with the panels' tints on it is drawn once and copied,
+message layouts are kept after they've scrolled away, and a page of older messages is measured
+over several frames. Scrolling over a background picture, on two cores without a graphics
+card: 6 ms a frame at 1920 × 1080, 9 at 2560 × 1440, 18 to 20 at 3840 × 2160.
 
 ## Keeping it looking the same
 

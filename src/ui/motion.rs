@@ -219,14 +219,16 @@ impl App {
         });
         let _ = to.send((what, data, stage, k));
     }
+    /// Messages with this in them may be another height now.
+    fn remeasure(&mut self, t: &str) { for c in self.chans.values_mut() { for m in c.msgs.iter().filter(|m| m.text.contains(t)) { c.heights.remove(&m.id); } } }
     pub fn unpacked(&mut self, what: Slot, i: Option<Image>) {
         let pic = |i: Option<Image>| i.map_or(Pic::Failed, Pic::Got);
         match what {
             Slot::File(id) => { self.files.insert(id.clone(), (pic(i), Instant::now())); if let Some(m) = id.rsplit_once('#') { self.chans.values_mut().for_each(|c| { c.heights.remove(m.0); }); } }
             Slot::View(k) => if self.x.view.key() == k && i.is_some() { self.x.view.full = i; },
-            Slot::Web(u) => { self.x.icons.insert(format!("web:{u}"), pic(i)); self.chans.values_mut().for_each(|c| c.heights.clear()); }
-            Slot::Sticker(id) => { self.x.sticker_pics.insert(id, pic(i)); self.chans.values_mut().for_each(|c| c.heights.clear()); }
-            Slot::Emoji(id) => { if i.is_none() { self.chans.values_mut().for_each(|c| c.heights.clear()); } self.emoji_pics.insert(id, pic(i)); }
+            Slot::Web(u) => { self.x.icons.insert(format!("web:{u}"), pic(i)); self.remeasure(&u); }
+            Slot::Sticker(id) => { self.remeasure(&id); self.x.sticker_pics.insert(id, pic(i)); }
+            Slot::Emoji(id) => { if i.is_none() { self.remeasure(&id); } self.emoji_pics.insert(id, pic(i)); }
             Slot::Still(u) => { self.pics.insert(u, pic(i)); }
             Slot::Face(u) => { self.x.faces.insert(u, (pic(i), Instant::now())); }
             Slot::Server(n) => self.got_banner(&n, i),

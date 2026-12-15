@@ -101,7 +101,7 @@ pub enum Dialog { Add, Forget(usize), Delete(String), Picture(String), Plugin(St
 /// A channel's messages, as far as they've been loaded.
 #[derive(Default)]
 pub struct Chan {
-    msgs: Vec<Msg>, loaded: bool, start: bool, older: bool, scroll: f64, most: f64, heights: HashMap<String, (f64, bool, f64)>,
+    msgs: Vec<Msg>, loaded: bool, start: bool, older: bool, scroll: f64, most: f64, heights: HashMap<String, (f64, bool, f64)>, /** Older ones that have come and aren't in yet; whether those are the first there are. */ coming: Vec<Msg>, first: bool,
     /// An older part is showing, with a gap between it and now; how many
     /// messages have come since; whether the next part's been asked for.
     old: bool, missed: usize, newer: bool,
@@ -238,11 +238,14 @@ pub fn run() -> Result<(), String> {
         let evs: Vec<Note> = queue.lock().unwrap().drain(..).collect();
         for e in evs { a.note(e); }
         a.timers();
-        if a.dirty {
+        if a.dirty && a.frame_left() == 0 {
+            if a.gliding() { a.glide_on(); }
             a.dirty = false;
             let t = Instant::now();
             a.paint();
-            if timing { eprintln!("frame {:.1} ms", t.elapsed().as_secs_f64() * 1000.0); }
+            if timing { eprintln!("frame {:.1} ms, {:.1} of it showing it", t.elapsed().as_secs_f64() * 1000.0, a.win.took); }
+            // One frame for each the screen shows, while things move.
+            if (a.gliding() || a.x.motion.on) && a.win.next_frame() { a.x.motion.drawn = None; }
         }
         let wait = a.next_wake();
         if !queue.lock().unwrap().is_empty() { continue; }
@@ -270,7 +273,7 @@ impl App {
     /// alone never wakes up to draw it.
     fn caret(&self) -> bool { self.active && (!self.blinking() || self.last_key.elapsed().as_millis() / 530 % 2 == 0) }
     fn next_wake(&self) -> i32 {
-        if self.dirty { return 0; }
+        if self.dirty { return self.frame_left(); }
         let more = self.extra_wake().unwrap_or(i32::MAX);
         let w = self.own_wake();
         if w < 0 { if more == i32::MAX { -1 } else { more } } else { w.min(more) }
@@ -426,13 +429,14 @@ impl App {
                 if c.old { return; } // somewhere further back is being read
                 (c.start, c.loaded, c.older) = (msgs.len() < HISTORY_PAGE, true, false);
                 c.msgs = msgs;
+                c.coming.clear();
                 c.heights.clear();
             }
             Ev::Older { board, mut msgs } => if let Some(c) = self.chans.get_mut(&board) {
-                (c.older, c.start) = (false, msgs.len() < HISTORY_PAGE);
+                c.first = msgs.len() < HISTORY_PAGE;
                 msgs.retain(|m| !c.msgs.iter().any(|x| x.id == m.id));
-                msgs.append(&mut c.msgs);
-                c.msgs = msgs;
+                c.coming = msgs; // put in as they're measured (paint_messages)
+                if c.coming.is_empty() { (c.older, c.start) = (false, c.first); }
             },
             Ev::Message(m) => self.message(m),
             Ev::Edited { id, text, state } => self.change(&id, |m| { m.text = text; m.state = state; m.edited = true; }),
@@ -472,7 +476,7 @@ impl App {
         if c.old { c.missed += 1; if mine { let b = m.board.clone(); self.to_present(&b); } return; } // there's a gap before it
         if mine { c.scroll = 0.0; }
         // A channel left open for days doesn't grow without end.
-        if c.scroll == 0.0 && c.msgs.len() > 400 { c.msgs.drain(..200); c.start = false; c.heights.clear(); }
+        if c.scroll == 0.0 && c.msgs.len() > 400 { c.msgs.drain(..200); c.coming.clear(); (c.start, c.older) = (false, false); c.heights.clear(); }
         c.msgs.push(m);
     }
 
@@ -548,12 +552,17 @@ impl App {
         self.links.clear();
         self.x.frame_at = None;
         let all = r(0.0, 0.0, self.g.w, self.g.h);
-        self.g.rect(all, bg0());
+        if self.backdrop.is_none() || self.set.is_some() { self.x.back = None; self.g.rect(all, bg0()); }
         let body = r(0.0, TITLE, all.w, all.h - TITLE);
         self.cold = self.menu.is_some() || self.dialog.is_some();
         if self.set.is_some() { self.paint_settings(body); } else {
-            if let Some(i) = &self.backdrop { self.g.image(i, all, 0.0, 1.0); self.g.rect(all, self.dim); self.g.rect(if self.screen == Screen::Chat { r(0.0, 0.0, all.w, TITLE) } else { all }, fade(bg0(), 0.45)); }
-            match self.screen { Screen::Gate => self.gate(body), Screen::Servers => self.server_list(body), Screen::Chat => self.chat(body) }
+            loop {
+                if self.backdrop.is_some() { self.back_on((self.backdrop_no, pw, ph, k.to_bits(), self.dim), all); if self.screen != Screen::Chat { self.tint(body, fade(bg0(), 0.45)); } }
+                match self.screen { Screen::Gate => self.gate(body), Screen::Servers => self.server_list(body), Screen::Chat => self.chat(body) }
+                if self.back_right() { break; }
+                self.hits.clear();
+                self.links.clear();
+            }
         }
         self.view_leaving(body);
         self.cold = self.menu.is_some();
@@ -590,7 +599,7 @@ impl App {
 
     fn title_bar(&mut self, a: Rect) {
         let bar = r(0.0, 0.0, a.w, TITLE);
-        if self.backdrop.is_none() || self.set.is_some() { self.g.rect(bar, bg0()); }
+        self.g.rect(bar, if self.backdrop.is_none() || self.set.is_some() { bg0() } else { self.pane() });
         self.g.rect(r(0.0, TITLE - 1.0, a.w, 1.0), line());
         self.hit(bar, Act::Drag, Cursor::Arrow, "");
         let w = self.logo(12.0, 15.5 - 7.0, 11.52, ink());

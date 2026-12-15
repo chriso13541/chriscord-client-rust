@@ -333,6 +333,7 @@ impl App {
         let id: u64 = arg.parse().unwrap_or(0);
         let err = |s: &mut App, r: Result<(), String>| if let Err(e) = r { s.toast(e) };
         match what {
+            "rail" => { let on = !self.rail_hidden(); self.prefs.set("rail_hidden", on); self.save_prefs(); }
             "server-card" => { self.x.card_scroll = 0.0; self.dialog = Some(Dialog::Server); self.focus(None); }
             "downloads" => { self.x.pop_scroll = 0.0; self.dialog = if matches!(self.dialog, Some(Dialog::Downloads)) { None } else { Some(Dialog::Downloads) }; }
             "loads-clear" => self.x.loads.retain(|l| l.running()),

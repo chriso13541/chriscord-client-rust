@@ -461,6 +461,7 @@ dependencies = [
  "softbuffer",
  "time",
  "unicode-normalization",
+ "unicode-script",
  "winit",
  "zbus",
  "zeno",

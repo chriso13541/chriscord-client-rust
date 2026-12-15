@@ -297,6 +297,8 @@ impl Image {
     }
     /// Stops it, on its first frame.
     pub fn rewind(&self) { if self.reel.borrow_mut().as_mut().is_some_and(|r| r.rewind()) { self.sized.borrow_mut().clear(); } }
+    /// Lets go of the copies it's been shown at.
+    pub fn forget(&self) { self.sized.borrow_mut().clear(); }
     /// Its pixels for a place `w` by `h`, filling it (the middle of it, if
     /// the shape's different).
     fn fitted(&self, w: i32, h: i32, frame: u64) -> Rc<Vec<u32>> {
@@ -377,17 +379,29 @@ const MOJI: &[u8] = include_bytes!("../../assets/OpenMoji.ttf");
 const UP: f32 = 1984.0 / 2048.0;
 const DOWN: f32 = 494.0 / 2048.0;
 
+/// Where to look for a character the text's own font hasn't got: the ones
+/// in here first, then the system's usual ones.
+struct Ours;
+impl ct::Fallback for Ours {
+    fn common_fallback(&self) -> &[&'static str] {
+        static ALL: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| ["Inter Variable", "OpenMoji"].into_iter().chain(ct::PlatformFallback.common_fallback().iter().copied()).collect())
+    }
+    fn forbidden_fallback(&self) -> &[&'static str] { &[] }
+    fn script_fallback(&self, s: unicode_script::Script, locale: &str) -> &[&'static str] { ct::PlatformFallback.script_fallback(s, locale) }
+}
+
 impl Fonts {
     fn new() -> Fonts {
         let mut db = ct::fontdb::Database::new();
         for f in [INTER, MOJI] { db.load_font_source(ct::fontdb::Source::Binary(std::sync::Arc::new(f))); }
         db.set_sans_serif_family("Inter Variable");
-        Fonts { sys: ct::FontSystem::new_with_locale_and_db("en-US".into(), db), ink: ct::SwashCache::new(), all: false, gap: -1.0, inked: 0 }
+        Fonts { sys: ct::FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db, Ours), ink: ct::SwashCache::new(), all: false, gap: -1.0, inked: 0 }
     }
     /// Characters Inter hasn't got: now the system's fonts are needed.
     fn need(&mut self, t: &str) {
         if self.all || t.is_ascii() { return; }
-        let other = |c: char| !matches!(c as u32, 0..=0x52f | 0x1c80..=0x1c8f | 0x1d00..=0x1dbf | 0x1e00..=0x1fff | 0x2000..=0x2bff | 0x2c60..=0x2c7f | 0xa640..=0xa69f | 0xa720..=0xa7ff | 0xfe00..=0xfe0f | 0xfffc | 0xfffd | 0x1f000..=0x1faff | 0xe0000..=0xe01ff);
+        let other = |c: char| !matches!(c as u32, 0..=0x52f | 0x1c80..=0x1c8f | 0x1d00..=0x1dbf | 0x1e00..=0x1fff | 0x2000..=0x24ff | 0x25a0..=0x2bff | 0x2c60..=0x2c7f | 0xa640..=0xa69f | 0xa720..=0xa7ff | 0xfe00..=0xfe0f | 0xfffc | 0xfffd | 0x1f000..=0x1faff | 0xe0000..=0xe01ff);
         if t.chars().any(other) { self.all = true; self.sys.db_mut().load_system_fonts(); }
     }
 }
@@ -436,10 +450,23 @@ impl Gfx {
     /// Ends it: text not drawn for a while is forgotten.
     pub fn end(&mut self) {
         let f = self.frame;
-        if f % 16 == 0 { self.texts.borrow_mut().retain(|_, c| c.1 + 16 > f); }
+        // (Kept a while after that: what's scrolled past comes back.)
+        if f % 16 == 0 { let mut t = self.texts.borrow_mut(); let keep = if t.len() > 3000 { 16 } else if t.len() > 1000 { 240 } else { 2000 }; t.retain(|_, c| c.1 + keep > f); }
         let k = self.fonts.get_mut();
         if k.inked > 60_000 { k.ink = ct::SwashCache::new(); k.inked = 0; }
         if self.icon_ink.borrow().len() > 400 { self.icon_ink.borrow_mut().clear(); }
+    }
+    /// What's drawn so far, to be put back with `paste`.
+    pub fn copy(&self) -> Vec<u32> { self.px.borrow().clone() }
+    pub fn paste(&self, p: &[u32]) { let mut px = self.px.borrow_mut(); if px.len() == p.len() { px.copy_from_slice(p); } }
+    /// Blurs the top of the window, down to `h`, by `by`.
+    pub fn blur_top(&self, h: f64, by: f64) {
+        let (w, n) = (self.pw as usize, ((h * self.scale).round() as usize).min(self.ph as usize));
+        // (With some of what's under it, so the edge isn't a line.)
+        let more = (n + (by * self.scale * 2.0) as usize).min(self.ph as usize);
+        let i = Image::new(self.px.borrow()[..w * more].to_vec(), w, more).soften(by * self.scale);
+        let p = resize(&i.px, i.w as usize, i.h as usize, r(0.0, 0.0, i.w, i.h), (w, more));
+        self.px.borrow_mut()[..w * n].copy_from_slice(&p[..w * n]);
     }
     pub fn save_png(&self, path: &str) { let _ = std::fs::write(path, Image::new(self.px.borrow().clone(), self.pw as usize, self.ph as usize).png()); }
 

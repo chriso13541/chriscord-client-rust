@@ -9,6 +9,8 @@ use std::rc::Rc;
 pub struct Links { pub id: String, pub at: Rect, pub l: Rc<Layout>, pub text: String, pub spots: extra::Spots }
 
 pub const RAIL: f64 = 56.0;
+/// What's left of the rail when it's put away.
+const STRIP: f64 = 14.0;
 const SIDE: f64 = 330.0;
 const MEMBERS: f64 = 200.0;
 const BODY: f64 = 21.6; // a line of message text
@@ -93,14 +95,22 @@ impl App {
     }
 
     pub fn chat(&mut self, a: Rect) {
-        if self.backdrop.is_some() { self.g.rect(r(a.x, a.y, RAIL, a.h), fade(bg0(), 0.45)); }
-        self.rail(r(a.x, a.y, RAIL, a.h));
+        // The rail and the channels slide; what's beside them is where it'll
+        // end up straight away, so its messages are only set once.
+        let end = if self.rail_hidden() { STRIP } else { RAIL };
+        let rail = self.size("rail", end, 200.0).round();
+        self.x.rail = rail;
         let side = SIDE.min((a.w * 0.3).floor());
-        self.sidebar(r(a.x + RAIL, a.y, side, a.h));
-        let main = r(a.x + RAIL + side, a.y, a.w - RAIL - side, a.h);
+        let left = r(a.x + rail, a.y, side, a.h);
+        self.sidebar(left);
+        if self.backdrop.is_some() { self.tint(r(a.x, a.y, rail, a.h), fade(bg0(), 0.45)); }
+        self.rail(r(a.x, a.y, rail, a.h));
+        self.g.push(r(left.right(), a.y, a.right() - left.right(), a.h));
+        let main = r(a.x + end + side, a.y, a.w - end - side, a.h);
+        if self.backdrop.is_some() && main.x > left.right() { self.tint(r(left.right(), a.y, main.x - left.right(), a.h), fade(bg0(), 0.45)); }
         let found = self.x.res.mode != results::Mode::None;
         let mw = if found { results::WIDE.min(main.w * 0.6) } else if self.members && main.w > 560.0 { MEMBERS } else { 0.0 };
-        if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.g.rect(r(main.x, main.y, main.w - mw, main.h), c); if mw > 0.0 { self.g.rect(r(main.right() - mw, main.y, mw, 48.0), c); } }
+        if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.tint(r(main.x, main.y, main.w - mw, main.h), c); if mw > 0.0 { self.tint(r(main.right() - mw, main.y, mw, 48.0), c); } }
         self.header(r(main.x, main.y, main.w, 48.0));
         let mut y = main.y + 48.0;
         if self.offline { y += self.strip(r(main.x, y, main.w - mw, 30.0), "Connection lost — reconnecting…", YELLOW); }
@@ -110,6 +120,7 @@ impl App {
         self.messages(r(col.x, col.y, col.w, col.h - input));
         if self.dropping && !self.board.is_empty() { self.paint_drop(col.grow(-2.0)); }
         if mw > 0.0 { let b = self.slide(r(main.right() - mw, main.y + 48.0, mw, main.h - 48.0)); if found { self.results_panel(b) } else { self.member_list(b) } }
+        self.g.pop();
         self.paint_suggest(self.x.box_rect);
         self.paint_offers(main);
     }
@@ -123,9 +134,28 @@ impl App {
         a.h
     }
 
+    pub fn rail_hidden(&self) -> bool { self.prefs.b("rail_hidden") }
     fn rail(&mut self, a: Rect) {
+        if a.w <= STRIP {
+            // A strip, and a small ledge with an arrow: one shape, all of it a button.
+            let hot = self.hot(a) || self.hot(r(a.x, a.y, 30.0, 30.0));
+            let l = r(a.x, a.y, 30.0, 30.0);
+            self.g.corners(l, [0.0, 0.0, 10.0, 0.0], line());
+            self.g.corners(r(l.x, l.y, 29.0, 29.0), [0.0, 0.0, 9.0, 0.0], bg0());
+            self.g.rect(r(a.right() - 1.0, l.bottom(), 1.0, a.h - 30.0), line());
+            self.g.rect(r(a.x, l.bottom() - 1.0, a.w - 1.0, 1.0), bg0());
+            self.g.icon("chevron_right", l.x + 10.0, l.y + 7.0, 15.0, if hot { strong() } else { muted() });
+            for b in [a, l] { self.hit(b, Act::Do("rail", String::new()), Cursor::Hand, "Show the server list"); }
+            return;
+        }
         self.g.rect(r(a.right() - 1.0, a.y, 1.0, a.h), line());
-        let mut y = a.y + 12.0;
+        self.g.push(r(a.x, a.y, a.w - 1.0, a.h));
+        self.rail_items(r(a.right() - RAIL, a.y, RAIL, a.h));
+        self.g.pop();
+    }
+    fn rail_items(&mut self, a: Rect) {
+        self.tool("chevron_left", r(a.x + 6.0, a.y + 6.0, a.w - 13.0, 24.0), 18.0, muted(), Act::Do("rail", String::new()), "Hide the server list");
+        let mut y = a.y + 36.0;
         for (i, s) in self.servers.clone().iter().enumerate() {
             let b = r(a.x + 7.5, y, 40.0, 40.0);
             let (on, hot) = (s.domain == self.domain, self.hot(b));
@@ -155,7 +185,7 @@ impl App {
 
     fn sidebar(&mut self, a: Rect) {
         let pane = self.pane();
-        self.g.rect(a, pane);
+        self.tint(a, pane);
         self.g.rect(r(a.right() - 1.0, a.y, 1.0, a.h), line());
         let top = self.sidebar_top(a);
         let dock = r(a.x + 8.0, a.bottom() - 65.0, a.w - 17.0, 57.0);
@@ -315,6 +345,18 @@ impl App {
 
     fn paint_messages(&mut self, a: Rect, c: &mut Chan) {
         let (x, w) = (a.x + 20.0, a.w - 40.0);
+        // Older ones go in a few each frame: setting a whole page of them
+        // at once would stop the scrolling that asked for it.
+        if !c.coming.is_empty() {
+            let t = Instant::now();
+            while let Some(m) = c.coming.pop() {
+                let h = self.paint_msg(&m, c.coming.last().is_some_and(|p| same_day(p.at, m.at) && grouped(Some(p), &m)), x, 0.0, w, false);
+                c.heights.insert(m.id.clone(), (w, c.coming.last().is_some_and(|p| same_day(p.at, m.at) && grouped(Some(p), &m)), h));
+                c.msgs.insert(0, m);
+                if t.elapsed() > Duration::from_millis(4) { break; }
+            }
+            if c.coming.is_empty() { (c.older, c.start) = (false, c.first); } else { self.tick_in(1); }
+        }
         // Heights first (kept from before where nothing changed), then only
         // what's in view is drawn.
         let mut rows: Vec<(f64, bool, bool)> = Vec::with_capacity(c.msgs.len()); // height, grouped, new day
@@ -344,7 +386,7 @@ impl App {
         c.scroll = c.scroll.min(most);
         c.most = most;
         if c.old && c.scroll < 300.0 && !c.newer && !self.offline && c.hold.is_none() { if let Some(m) = c.msgs.last() { c.newer = true; self.send(Cmd::Around { board: self.board.clone(), id: m.id.clone() }); } }
-        if c.scroll > most - 400.0 && !c.start && !c.older && !self.offline { if let Some(m) = c.msgs.first() { c.older = true; self.send(Cmd::Older { board: self.board.clone(), before: m.id.clone() }); } }
+        if c.scroll > most - 3000.0 && !c.start && !c.older && !self.offline { if let Some(m) = c.msgs.first() { c.older = true; self.send(Cmd::Older { board: self.board.clone(), before: m.id.clone() }); } }
         // Pulled past the end: held a moment, then back.
         let pull = { let t = self.stretch.1.elapsed().as_secs_f64() - 0.11; self.stretch.0 * if t <= 0.0 { 1.0 } else { (1.0 - t / 0.38).clamp(0.0, 1.0).powi(3) } };
         let mut y = pull + if total < a.h { a.y } else { a.bottom() - total + c.scroll };
@@ -695,7 +737,7 @@ impl App {
 
     fn member_list(&mut self, a: Rect) {
         let pane = self.pane();
-        self.g.rect(a, pane);
+        self.tint(a, pane);
         self.g.rect(r(a.x, a.y, 1.0, a.h), line());
         self.g.push(a);
         let p = std::mem::take(&mut self.people);

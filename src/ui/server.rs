@@ -44,11 +44,13 @@ impl App {
             });
         } else { self.g.rect(r(a.x, a.y + h, a.w - 1.0, 1.0), line()); }
         let cy = a.y + 25.0;
-        let l = self.g.layout(&self.name, st(16.8, 800).max(a.w - 98.0), &[]);
-        if has { for d in [2.0, 1.0] { self.g.draw(&l, a.x + 16.0, cy - l.h / 2.0 + d, 0x00000080); } }
-        self.g.draw(&l, a.x + 16.0, cy - l.h / 2.0, if has { WHITE } else { strong() });
+        // (Clear of the ledge, with the rail put away.)
+        let nx = a.x + self.size("name", if self.rail_hidden() { 28.0 } else { 16.0 }, 200.0);
+        let l = self.g.layout(&self.name, st(16.8, 800).max(a.w - 82.0 - (nx - a.x)), &[]);
+        if has { for d in [2.0, 1.0] { self.g.draw(&l, nx, cy - l.h / 2.0 + d, 0x00000080); } }
+        self.g.draw(&l, nx, cy - l.h / 2.0, if has { WHITE } else { strong() });
         let open = matches!(self.dialog, Some(Dialog::Server));
-        for (ic, b, size, act, tip) in [("info", r(a.x + 22.0 + l.w, cy - 11.0, 22.0, 22.0), 18.0, Act::Do("server-card", String::new()), "About this server"), ("close", r(a.right() - 43.0, cy - 11.0, 26.0, 22.0), 18.0, Act::ServerList, "Server list")] {
+        for (ic, b, size, act, tip) in [("info", r(nx + 6.0 + l.w, cy - 11.0, 22.0, 22.0), 18.0, Act::Do("server-card", String::new()), "About this server"), ("close", r(a.right() - 43.0, cy - 11.0, 26.0, 22.0), 18.0, Act::ServerList, "Server list")] {
             if has { let c = if self.hot(b) || open && ic == "info" { 0x00000099 } else { 0x00000059 }; self.g.round(b, if ic == "info" { 11.0 } else { 4.0 }, c); self.g.icon(ic, b.mid().0 - size / 2.0, b.mid().1 - size / 2.0, size, WHITE); self.hit(b, act, Cursor::Hand, tip); }
             else { self.tool(ic, b, size, if open && ic == "info" { strong() } else { muted() }, act, tip); }
         }
@@ -59,7 +61,7 @@ impl App {
         self.hit(a, Act::CloseDialog, Cursor::Arrow, "");
         let all = self.measured(|s| s.server_card(0.0, 0.0, true));
         let top = if self.x.banners.contains_key(&crate::net::host_port(&self.domain)) { BANNER } else { 48.0 };
-        let b = r(a.x + chat::RAIL + 8.0, a.y + top + 6.0, 300.0, all.min(a.h * 0.7));
+        let b = r(a.x + self.x.rail + 8.0, a.y + top + 6.0, 300.0, all.min(a.h * 0.7));
         self.x.card_scroll = self.x.card_scroll.clamp(0.0, all - b.h);
         self.shadow(b, 10.0);
         self.hit(b, Act::None, Cursor::Arrow, "");

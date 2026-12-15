@@ -112,7 +112,7 @@ def open_file(key, size, blob):
 ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=7071); ap.add_argument("--dir", default="/tmp/chriscord-dev")
 ap.add_argument("--max-mb", type=int, default=20); ap.add_argument("--fail", type=int, default=0, help="refuse this many uploads first"); ap.add_argument("--slow", action="store_true", help="uploads crawl")
 ap.add_argument("--quiet-members", action="store_true", help="alice doesn't answer messages")
-ap.add_argument("--theme", action="store_true", help="the server has its own look, with a picture"); ap.add_argument("--member", action="store_true", help="newcomers get only the usual permissions"); ap.add_argument("--cloud", type=int, default=0, help="a pretend chriscord.app on this port, over plain http"); ap.add_argument("--pictures", default="", help="a folder of pictures (GIFs, say) for bob to post; one called pfp.* is his own, banner.* his banner, emoji.*, sticker.* and server.* (its banner) the server's"); args = ap.parse_args()
+ap.add_argument("--theme", action="store_true", help="the server has its own look, with a picture"); ap.add_argument("--member", action="store_true", help="newcomers get only the usual permissions"); ap.add_argument("--cloud", type=int, default=0, help="a pretend chriscord.app on this port, over plain http"); ap.add_argument("--pictures", default="", help="a folder of pictures (GIFs, say) for bob to post; one called pfp.* is his own, banner.* his banner, emoji.*, sticker.* and server.* (its banner) the server's"); ap.add_argument("--real", action="store_true", help="old messages like real ones: long, with emoji, code and characters few fonts have"); args = ap.parse_args()
 os.makedirs(args.dir, exist_ok=True); LIMIT = args.max_mb << 20; EMOJI = {"11111111-2222-4333-8444-555555555555": "ferris", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee": "gopher"}; uploaded = {}; HIDDEN = set()
 BOTMSG = lambda kind, *f: f"chriscord-bot-v1/{kind}".encode() + b"".join(b"\0" + x.encode() for x in f)
 L = threading.RLock()
@@ -176,7 +176,7 @@ def demo():
     add_msg(alice, "b2", "The plan: engine first, then the window, then voice.")
     # Further back than the 50 that load at once: something to search for and jump to.
     old = now - timedelta(days=400); l = msgs["b1"]; msgs["b1"] = []
-    for i in range(1200): add_msg([alice, bob, erin][i // 4 % 3], "b1", f"Old message {i + 1}" + (" about the pelican project" if i % 100 == 37 else ""), old + timedelta(hours=i * 7))
+    for i in range(1200): add_msg([alice, bob, erin][i // 4 % 3], "b1", f"Old message {i + 1}" + (" about the pelican project" if i % 100 == 37 else "") + (MORE[i % len(MORE)] if args.real else ""), old + timedelta(hours=i * 7))
     msgs["b1"] += l
     for i in (3, 400): msgs["b1"][i]["pinned"] = True
     p = make_png(1600, 900); key, blob = seal_file(p); files["big.e2ee"] = blob
@@ -190,6 +190,7 @@ def demo():
         elif n == "banner": banners["bob"] = d; profiles["bob"]["at"] = 1700000000
         else: key, blob = seal_file(d); files[n + ".e2ee"] = blob; w, h = map(int, n.split("_")[1].split("x")); say(bob, f, .55, files_=[{"u": f"/api/files/{n}.e2ee", "n": f, "m": "image/" + ext, "z": len(d), "k": b64(key), "w": w, "h": h}])
     say(alice, f"@chris have a look at https://localhost:{args.port}/channels/b1/{msgs['b1'][5]['id']} when you can", .5)
+MORE = ["", "", "\n" + "A longer one, the kind somebody writes when they're explaining how something works and doesn't stop until it's done. " * 5, " 🎉🦀 👍🏽 ❤️", "\n```\nfn main() {\n    println!(\"│ ├── ok ✔\");\n}\n```", "", " こんにちは世界", "\n> a quote\nand **what** somebody `said` to it, with a https://example.com/link in it", " \ue0b0 \uf09b odd ones", ""]
 def make_png(w=320, h=180):
     import zlib
     raw = b"".join(b"\0" + bytes(c for x in range(w) for c in (x * 255 // w, 90, y * 255 // h)) for y in range(h))

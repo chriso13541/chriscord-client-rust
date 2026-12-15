@@ -32,6 +32,9 @@ pub struct Extra {
     /// Text picked out in a message: its id, from, to; and whether the mouse is still down.
     pub picked: Option<(String, usize, usize)>, pub picking: bool,
     pub said_custom: Json,
+    pub back: Option<Back>,
+    /// How wide the server rail is just now.
+    pub rail: f64,
     /// What the server says about itself, and servers' banners: when each
     /// was set, and the picture.
     pub info: Json, pub banners: HashMap<String, (i64, Image)>,
@@ -52,7 +55,47 @@ pub type Spots = Vec<(std::ops::Range<usize>, Act)>;
 #[derive(Default)]
 pub struct Shown { pub text: String, pub gaps: Vec<(usize, String)>, pub spots: Spots, pub marks: Marks, pub first_link: Option<String> }
 
+/// The window with only its background picture on it, and then with the
+/// panels' tints over that too, once those stay put: each drawn once, for
+/// this picture, size and shade, and copied for every frame.
+pub struct Back { pub key: (u64, i32, i32, u64, Col), pub plain: Vec<u32>, pub tinted: Option<Vec<u32>>, /** The tints this frame, and the last one's. */ pub now: Vec<(Rect, Col)>, pub was: Vec<(Rect, Col)> }
+
 impl App {
+    /// Something see-through over the background, with nothing under it.
+    pub fn tint(&mut self, a: Rect, c: Col) {
+        let Some(b) = &mut self.x.back else { return self.g.rect(a, c) };
+        b.now.push((a, c));
+        if b.tinted.is_none() { self.g.rect(a, c); }
+    }
+    /// Puts the background in the window.
+    pub fn back_on(&mut self, key: (u64, i32, i32, u64, Col), all: Rect) {
+        if self.x.back.as_ref().is_none_or(|b| b.key != key) {
+            let Some(i) = &self.backdrop else { return };
+            self.g.image(i, all, 0.0, 1.0);
+            i.forget(); // (this copy's all that's needed of it)
+            self.g.rect(all, self.dim);
+            self.g.blur_top(TITLE, 12.0);
+            self.x.back = Some(Back { key, plain: self.g.copy(), tinted: None, now: vec![], was: vec![] });
+            return;
+        }
+        let b = self.x.back.as_mut().unwrap();
+        if b.tinted.is_none() && !b.now.is_empty() && b.now == b.was {
+            self.g.paste(&b.plain);
+            for (a, c) in &b.now { self.g.rect(*a, *c); }
+            b.tinted = Some(self.g.copy());
+        } else { self.g.paste(b.tinted.as_ref().unwrap_or(&b.plain)); }
+        b.was = std::mem::take(&mut b.now);
+    }
+    /// Whether the tints were the ones already there; if not, this frame
+    /// has to be drawn again without them.
+    pub fn back_right(&mut self) -> bool {
+        let Some(b) = &mut self.x.back else { return true };
+        if b.tinted.is_none() || b.now == b.was { return true; }
+        b.tinted = None;
+        b.now.clear();
+        false
+    }
+
     // ── Moving pictures ──────────────────────────────────────────────────────
 
     /// Puts a picture on the right frame: five times round and then still
@@ -86,10 +129,13 @@ impl App {
     }
     pub fn gliding(&self) -> bool { self.x.glide.0 != 0.0 }
     pub fn stop_gliding(&mut self) { self.x.glide = (0.0, None); }
+    /// How long until the screen's ready for another frame, in ms. Nothing's
+    /// drawn before that: input can come many times faster (a touchpad's).
+    pub fn frame_left(&self) -> i32 { self.x.motion.drawn.map_or(0, |t| (self.win.frame_ms() - 1 - t.elapsed().as_millis() as i32).max(0)) }
+    /// Moves on by however long it's been. Called for each frame that's drawn.
     pub fn glide_on(&mut self) {
         let (left, Some(at)) = self.x.glide else { return };
         let dt = at.elapsed().as_secs_f64().min(0.1);
-        if dt < 0.004 { return; }
         // Most of what's left each moment, however often it's drawn: the
         // same feel at 30 frames a second as at 144.
         let step = left * (1.0 - (-dt / 0.055).exp());
@@ -183,15 +229,13 @@ impl App {
 
     /// When anything here next needs the window drawn again, in ms.
     pub fn extra_wake(&self) -> Option<i32> {
-        if self.gliding() || self.x.motion.on { return Some((self.win.frame_ms() - self.x.motion.drawn.map_or(0, |t| t.elapsed().as_millis() as i32)).max(0)); }
+        if self.gliding() || self.x.motion.on { return Some(self.frame_left()); }
         let f = self.x.frame_at.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
         let s = self.x.said.as_ref().filter(|s| s.pending).map(|_| 1000);
         [f, s].into_iter().flatten().min()
     }
     pub fn extra_timers(&mut self) {
-        let due = self.x.motion.drawn.is_none_or(|t| t.elapsed().as_millis() as i32 >= self.win.frame_ms() - 1);
-        if self.gliding() && due { self.glide_on(); self.dirty = true; }
-        if self.x.motion.on && due { self.dirty = true; }
+        if self.gliding() || self.x.motion.on { self.dirty = true; }
         if self.x.frame_at.is_some_and(|t| t <= Instant::now()) { self.x.frame_at = None; self.dirty = true; }
         // An answer that never came; ones that have been read.
         if self.x.said.as_ref().is_some_and(|s| s.at.elapsed() > Duration::from_secs(if s.pending { 10 } else if s.error { 60 } else { 120 })) { self.x.said = None; self.dirty = true; }

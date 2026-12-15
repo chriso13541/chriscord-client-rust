@@ -46,6 +46,8 @@ pub enum Cursor { Arrow, Hand, Text, EdgeX, EdgeY, Corner }
 type Pane = softbuffer::Surface<Rc<winit::window::Window>, Rc<winit::window::Window>>;
 
 pub struct Window {
+    /// How long the screen shows a frame, and how long the last took to show (ms).
+    rate: i32, pub took: f64,
     ev: Option<EventLoop<()>>, win: Rc<winit::window::Window>, pane: Pane, clip: Option<arboard::Clipboard>,
     pub pw: i32, pub ph: i32, pub dpi: f64, cursor: Cursor, pub maximised: bool, pub raw: bool,
     mods: Mods, at: (f64, f64), out: Vec<Input>, dropped: Vec<PathBuf>,
@@ -91,33 +93,59 @@ impl Window {
         for _ in 0..200 { ev.pump_app_events(Some(Duration::from_millis(10)), &mut o); if o.got.is_some() { break; } }
         let (win, pane) = o.got.unwrap_or(Err("the desktop didn't answer".into())).map_err(|e| format!("couldn't open a window: {e}"))?;
         let s = win.inner_size();
-        Ok(Window { pw: s.width.max(1) as i32, ph: s.height.max(1) as i32, dpi: win.scale_factor(), maximised: win.is_maximized(), ev: Some(ev), win, pane, clip: None, cursor: Cursor::Arrow, raw: false, mods: Mods::default(), at: (-1.0, -1.0), out: vec![], dropped: vec![], shown: vec![] })
+        Ok(Window { pw: s.width.max(1) as i32, ph: s.height.max(1) as i32, dpi: win.scale_factor(), rate: Self::rate(&win), took: 0.0, maximised: win.is_maximized(), ev: Some(ev), win, pane, clip: None, cursor: Cursor::Arrow, raw: false, mods: Mods::default(), at: (-1.0, -1.0), out: vec![], dropped: vec![], shown: vec![] })
     }
     pub fn waker(&self) -> Wake { Wake(Arc::new(self.ev.as_ref().unwrap().create_proxy())) }
 
     pub fn title(&mut self, t: &str) { self.win.set_title(t); }
 
-    /// Shows a finished frame: only the rows that differ are sent.
-    pub fn present(&mut self, px: &[u32]) {
+    /// Shows a finished frame: only the part that differs is sent.
+    pub fn present(&mut self, px: &[u32]) { let t = std::time::Instant::now(); self.show(px); self.took = t.elapsed().as_secs_f64() * 1000.0; }
+    fn show(&mut self, px: &[u32]) {
         let (w, h) = (self.pw as usize, self.ph as usize);
         if px.len() != w * h { return; }
         let same = self.shown.len() == px.len();
-        let first = if same { (0..h).find(|y| self.shown[y * w..(y + 1) * w] != px[y * w..(y + 1) * w]) } else { Some(0) };
-        let Some(a) = first else { return };
-        let b = if same { (a..h).rev().find(|y| self.shown[y * w..(y + 1) * w] != px[y * w..(y + 1) * w]).unwrap_or(a) + 1 } else { h };
-        if !same && self.pane.resize(NonZeroU32::new(w as u32).unwrap(), NonZeroU32::new(h as u32).unwrap()).is_err() { return; }
+        // What's changed: these rows, and in them these columns. (While the
+        // chat scrolls, that leaves out the panels beside it.)
+        let (mut a, mut b, mut x0, mut x1) = (0, h, 0, w);
+        if same {
+            let row = |y: usize| y * w..(y + 1) * w;
+            let Some(first) = (0..h).find(|y| self.shown[row(*y)] != px[row(*y)]) else { return };
+            a = first;
+            b = (a..h).rev().find(|y| self.shown[row(*y)] != px[row(*y)]).unwrap_or(a) + 1;
+            (x0, x1) = (w, 0);
+            for (o, n) in self.shown[a * w..b * w].chunks_exact(w).zip(px[a * w..b * w].chunks_exact(w)) {
+                if o[..x0] != n[..x0] { x0 = o.iter().zip(n).position(|(o, n)| o != n).unwrap_or(0); }
+                if o[x1..] != n[x1..] { x1 = w - o.iter().rev().zip(n.iter().rev()).position(|(o, n)| o != n).unwrap_or(0); }
+            }
+        } else if self.pane.resize(NonZeroU32::new(w as u32).unwrap(), NonZeroU32::new(h as u32).unwrap()).is_err() { return; }
         let Ok(mut buf) = self.pane.buffer_mut() else { return };
         // An older buffer is behind by more than this frame's changes.
-        let (a, b) = if buf.age() == 1 { (a, b) } else { (0, h) };
-        for (d, s) in buf[a * w..b * w].iter_mut().zip(&px[a * w..b * w]) { *d = s & 0xffffff; }
-        let r = softbuffer::Rect { x: 0, y: a as u32, width: NonZeroU32::new(w as u32).unwrap(), height: NonZeroU32::new((b - a) as u32).unwrap() };
+        if buf.age() != 1 { (a, b, x0, x1) = (0, h, 0, w); }
+        for (d, s) in buf[a * w..b * w].chunks_exact_mut(w).zip(px[a * w..b * w].chunks_exact(w)) { for (d, s) in d[x0..x1].iter_mut().zip(&s[x0..x1]) { *d = s & 0xffffff; } }
+        let n = |v: usize| NonZeroU32::new(v.max(1) as u32).unwrap();
         self.win.pre_present_notify();
-        if buf.present_with_damage(&[r]).is_err() { self.shown.clear(); return; }
-        if same { self.shown[a * w..b * w].copy_from_slice(&px[a * w..b * w]); } else { self.shown = px.to_vec(); }
+        if buf.present_with_damage(&[softbuffer::Rect { x: x0 as u32, y: a as u32, width: n(x1 - x0), height: n(b - a) }]).is_err() { self.shown.clear(); return; }
+        if same { for (d, s) in self.shown[a * w..b * w].chunks_exact_mut(w).zip(px[a * w..b * w].chunks_exact(w)) { d[x0..x1].copy_from_slice(&s[x0..x1]); } } else { self.shown = px.to_vec(); }
     }
 
     /// How long this screen shows a frame, in ms.
-    pub fn frame_ms(&self) -> i32 { self.win.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(16, |r| (1_000_000 / r.clamp(24_000, 250_000)) as i32) }
+    pub fn frame_ms(&self) -> i32 { self.rate }
+    fn rate(w: &winit::window::Window) -> i32 { w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(16, |r| (1_000_000 / r.clamp(24_000, 250_000)) as i32) }
+    /// Windows: waits until the desktop has shown this one, so each is on
+    /// screen for the same time. Elsewhere a timer does it.
+    pub fn next_frame(&self) -> bool {
+        #[cfg(windows)]
+        {
+            #[link(name = "dwmapi")]
+            unsafe extern "system" { fn DwmFlush() -> i32; }
+            let t = std::time::Instant::now();
+            // (One that comes back at once didn't wait for anything.)
+            return unsafe { DwmFlush() } == 0 && t.elapsed() > Duration::from_micros(500);
+        }
+        #[cfg(not(windows))]
+        false
+    }
     pub fn set_cursor(&mut self, c: Cursor) {
         if c == self.cursor { return; }
         self.cursor = c;
@@ -174,7 +202,8 @@ impl ApplicationHandler for Window {
                 let m = self.win.is_maximized();
                 if m != self.maximised { self.maximised = m; self.out.push(Input::Maximised(m)); }
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => { self.dpi = scale_factor; self.out.push(Input::Resized); }
+            WindowEvent::Moved(_) => self.rate = Self::rate(&self.win),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => { self.dpi = scale_factor; self.rate = Self::rate(&self.win); self.out.push(Input::Resized); }
             WindowEvent::Focused(f) => self.out.push(Input::Focus(f)),
             WindowEvent::ModifiersChanged(m) => { let s = m.state(); self.mods = Mods { ctrl: if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() }, shift: s.shift_key(), alt: s.alt_key() }; }
             WindowEvent::CursorMoved { position: p, .. } => { self.at = (p.x, p.y); if let Some(Input::Move(..)) = self.out.last() { self.out.pop(); } self.out.push(Input::Move(p.x, p.y)); }
@@ -187,8 +216,11 @@ impl ApplicationHandler for Window {
                 else if down { self.out.push(Input::Down(x, y, n, self.mods)); } else if n == 1 { self.out.push(Input::Up(x, y)); }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let (d, notch) = match delta { MouseScrollDelta::LineDelta(_, y) => (y as f64 * 80.0, true), MouseScrollDelta::PixelDelta(p) => (p.y / self.dpi, false) };
-                if d != 0.0 { self.out.push(Input::Scroll(d, notch, self.mods)); }
+                let (d, notch) = match delta { // (Part of a notch is a touchpad, or a wheel that's as smooth as one.)
+                    MouseScrollDelta::LineDelta(_, y) => (y as f64 * 80.0, y.fract() == 0.0), MouseScrollDelta::PixelDelta(p) => (p.y / self.dpi, false) };
+                if d == 0.0 { return; }
+                if let Some(Input::Scroll(all, n, m)) = self.out.last_mut() { if *n == notch && *m == self.mods { *all += d; return; } }
+                self.out.push(Input::Scroll(d, notch, self.mods));
             }
             WindowEvent::Ime(Ime::Commit(t)) => self.out.push(Input::Text(t)),
             WindowEvent::HoveredFile(_) => self.out.push(Input::DragOver(true)),
