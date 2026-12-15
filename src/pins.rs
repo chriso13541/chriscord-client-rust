@@ -109,6 +109,17 @@ impl Pins {
         gen <= self.pq.get("classical").i(&k)
     }
 
+    /// Whether a plugin's quantum-safe lane key may be missing: not once
+    /// it's had one.
+    pub fn lane_pq(&mut self, plugin: &str, has: bool) -> bool {
+        let k = plugin.to_lowercase();
+        let seen = self.pq.get("lanes").b(&k);
+        if has && !seen { self.change_pq(|j| { j.at("lanes").set(&k, true); }); }
+        has || !seen
+    }
+    /// The identity key seen for someone here.
+    pub fn key_of(&self, domain: &str, user: &str) -> Option<String> { self.people.get(domain).get(user).opt_str().map(String::from) }
+
     /// Remembers the identity key seen for a name here. Some(old) the one
     /// time it turns out different.
     pub fn person(&mut self, domain: &str, user: &str, key: &str) -> Option<String> {

@@ -1,10 +1,14 @@
 #![allow(dead_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")] // no console behind the window
+
 mod account; mod crypto; mod e2ee; mod bots;
 mod cloud;
 mod files;
 mod games;
 mod prefs;
-mod video; mod json; mod net; mod pins; mod roster; mod session; mod ui; mod util;
+mod preview;
+mod remember;
+mod video; mod json; mod lanes; mod net; mod pins; mod roster; mod search; mod session; mod ui; mod util;
 /// `--crypto-vectors`: one operation per line on stdin, its result on stdout
 /// (tools/check_crypto.py compares them with independent implementations).
 fn crypto_vectors() {
@@ -93,6 +97,18 @@ fn cli() {
         Ev::Deleted(id) => println!("deleted {id}"),
         Ev::Reaction { id, emoji, user, on } => println!("reaction {id} {emoji} {user} {on}"),
         Ev::People(p) => println!("people {}", p.list.iter().map(|p| format!("{}{}", p.user, if !p.online { "-" } else if p.idle { "~" } else { "+" })).collect::<Vec<_>>().join(" ")),
+        Ev::Download { state, .. } => match state { Load::Place(p) => println!("saving {}", p.display()), Load::Done => println!("saved"), Load::Failed(e) => println!("notsaved {e}"), _ => {} },
+        Ev::Waiting(e) => println!("waiting {e}"),
+        Ev::Recovery(r) => println!("recovery {r:?}"),
+        Ev::Synced(r) => println!("synced {r:?}"),
+        Ev::Found(f) => { println!("found {} searched={}/{} busy={} done={} {}", f.msgs.len(), f.searched, f.total, f.busy, f.done, f.problem); for m in &f.msgs { println!("  {}", show(m)); } }
+        Ev::Pins { msgs, .. } => println!("pins {}", msgs.len()),
+        Ev::Around { id, msgs, .. } => println!("around {id} {}", msgs.len()),
+        Ev::Plugins(j) => println!("plugins {j}"),
+        Ev::Reply(p, b, t, e) => println!("reply {p} {b} {e} {t:?}"),
+        Ev::Notice(n) => println!("notice {} {} {:?}", n.plugin, n.board, n.text),
+        Ev::Identity(u, j) => println!("identity {u} {j}"),
+        Ev::Stickers(v) => println!("stickers {}", v.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(" ")),
         Ev::File(id, d) => println!("file {id} {} {}", d.len(), util::hex(&crypto::sha256(&d)[..8])),
         Ev::Picture(u, d) => println!("picture {u} {}", d.len()),
         Ev::Toast(t) => println!("toast {t}"),
@@ -117,8 +133,9 @@ fn cli() {
         let mut p = a.splitn(3, ' ').map(String::from);
         let mut n = || p.next().unwrap_or_default();
         let _ = tx.send(match c { // ("create chris pass", "connect host:port"…)
-            "create" => Cmd::Create { name: n(), pass: n() },
-            "unlock" => Cmd::Unlock { slug: n(), pass: n() },
+            "create" => Cmd::Create { name: n(), pass: n(), keep: false },
+            "import" => { let from = n(); Cmd::Import { from: from.into(), pass: n(), keep: true } }
+            "unlock" => Cmd::Unlock { slug: n(), pass: n(), keep: false },
             "connect" => Cmd::Connect { domain: n(), key: n() },
             "open" => Cmd::Open(n()),
             "older" => Cmd::Older { board: n(), before: n() },
@@ -134,7 +151,19 @@ fn cli() {
             "zip" => Cmd::Zip(json::Json::parse(a).unwrap_or_default().arr().iter().map(|j| Att { url: j.s("u"), name: j.s("n"), size: j.i("z"), key: util::unb64(j.get("k").str()).and_then(|k| k.try_into().ok()), ..Default::default() }).collect()),
             "editserver" => Cmd::EditServer { old: n(), domain: n(), key: String::new(), name: n() },
             "emojipicture" => Cmd::EmojiPicture(n()),
-            "save" => { let j = json::Json::parse(a).unwrap_or_default(); Cmd::File { id: String::new(), save: true, meta: Att { url: j.s("u"), name: j.s("n"), size: j.i("z"), key: util::unb64(j.get("k").str()).and_then(|k| k.try_into().ok()), ..Default::default() } } }
+            "save" => { let j = json::Json::parse(a).unwrap_or_default(); Cmd::Save { id: 0, stop: Default::default(), meta: Att { url: j.s("u"), name: j.s("n"), size: j.i("z"), key: util::unb64(j.get("k").str()).and_then(|k| k.try_into().ok()), ..Default::default() } } }
+            "search" => match search::parse(a) { Ok(q) => Cmd::Search { q, want: 25 }, Err(e) => { println!("badsearch {e}"); continue } },
+            "searchmore" => Cmd::SearchMore(25),
+            "pins" => Cmd::Pins(n()),
+            "around" => Cmd::Around { board: n(), id: n() },
+            "who" => Cmd::Who(a.into()),
+            "custom" => Cmd::Custom(a.into(), String::new(), String::new()),
+            // command <plugin> <command> {"board": …, "args": {…}}
+            "command" => { let (p, c) = (n(), n()); let j = json::Json::parse(&n()).unwrap_or_default(); Cmd::Command { plugin: p, command: c, args: j.get("args").clone(), board: j.s("board") } }
+            "signin" => Cmd::Online_ { user: n(), pass: n(), recovery: n(), keep: true, stop: Default::default() },
+            "goonline" => Cmd::GoOnline { name: n(), email: n(), pass: n() },
+            "sync" => Cmd::Sync,
+            "logout" => Cmd::LogOut,
             "edit" => Cmd::Edit { board: n(), id: n(), text: n() },
             "del" => Cmd::Delete(n()),
             "react" => Cmd::React { id: n(), emoji: n(), on: true },
@@ -151,9 +180,10 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--crypto-vectors") => crypto_vectors(),
         Some("--go-vectors") => go_vectors(),
+        Some("--go-lane") => lanes::go_lane(),
         Some("--cli") => cli(),
         Some("--pick-files") => std::process::exit(ui::pick::child(&std::env::args().skip(2).collect::<Vec<_>>())),
-        Some("--version") => println!("chriscord-client-rust {} ({})", env!("CARGO_PKG_VERSION"), crypto::openssl_version()),
+        Some("--version") => println!("chriscord-client-rust {}", env!("CARGO_PKG_VERSION")),
         Some(a) => { eprintln!("unknown option {a} (there's --cli and --version)"); std::process::exit(2) }
         None => if let Err(e) = ui::run() { eprintln!("{e}"); std::process::exit(1) },
     }

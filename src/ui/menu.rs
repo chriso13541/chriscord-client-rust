@@ -66,9 +66,11 @@ impl App {
     pub fn context(&mut self) {
         let m = self.mouse;
         let over: Vec<Act> = self.hits.iter().rev().filter(|h| h.at.has(m)).map(|h| h.act.clone()).collect();
-        let link = self.link_at(m);
+        let spot = self.link_at(m);
+        let link = match &spot { Some(Act::Link(u)) => Some(u.clone()), _ => None };
         self.menu = None;
         self.dirty = true;
+        if let Some(Act::Profile(u)) = spot { let v = self.member_menu(&u); return self.show_menu(v, m); }
         let items = over.iter().find_map(|a| match a {
             Act::Focus(b) => Some(self.box_menu(*b)),
             Act::Voice(u) => if *u == self.me { self.toast("Your own volume is under Settings › Voice & Video › Input Volume"); Some(vec![]) } else { Some(self.voice_menu(u)) },
@@ -269,7 +271,7 @@ impl App {
             }
             "learn" => { let mut v = self.client.get("spellWords").arr().to_vec(); v.push(one.as_str().into()); self.client.set("spellWords", Json::Arr(v)); self.save_client(); self.typed_in(Box_::Compose); }
             "pin" | "unpin" => self.api("pin", "", if what == "pin" { "PUT" } else { "DELETE" }, path("messages", arg, "/pin"), None),
-            "file-copy" | "file-view" | "image-copy" => if let Some((id, i)) = arg.rsplit_once('#') { if let Some(meta) = self.msg(id).and_then(|m| m.atts.get(i.parse::<usize>().ok()?)).cloned() { self.send(Cmd::File { id: format!("{what}:{}", meta.name), meta, save: false }); } },
+            "file-copy" | "file-view" | "image-copy" => if let Some((id, i)) = arg.rsplit_once('#') { if let Some(meta) = self.msg(id).and_then(|m| m.atts.get(i.parse::<usize>().ok()?)).cloned() { self.send(Cmd::File { id: format!("{what}:{}", meta.name), meta }); } },
             "zip" => if let Some(m) = self.msg(arg) { let v = m.atts.iter().filter(|a| !a.missing).cloned().collect(); self.send(Cmd::Zip(v)); self.toast("Downloading…"); },
             "nick" => {
                 let me = arg == self.me;
@@ -355,6 +357,7 @@ impl App {
                 self.send(Cmd::Say(if arg == self.me { jobj! { "type": "set_nickname", "nickname": a } } else { jobj! { "type": "set_member_nickname", "target": arg, "nickname": a } }));
                 self.act(Act::CloseDialog);
             }
+            "join-invite" => { self.act(Act::CloseDialog); self.joining = session::invite(&arg).map(|i| i.base).unwrap_or_default(); self.send(Cmd::Connect { domain: arg, key: String::new() }); }
             "kick" | "ban" => self.api("ask", format!("{arg} was {}.", if what == "ban" { "banned" } else { "kicked" }), "POST", format!("/api/members/{seg}/kick"), Some(jobj! { "ban": what == "ban", "reason": a })),
             "edit-server" => self.send(Cmd::EditServer { old: arg, domain: b, key: c, name: a }),
             "emoji-rename" => self.api("ask", "", "PATCH", format!("/api/emojis/{seg}"), Some(jobj! { "name": a, "hidden": false })),

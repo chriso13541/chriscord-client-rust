@@ -149,20 +149,38 @@ pub fn rfc3339(t: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct Tm { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, gmtoff: i64, zone: usize }
-extern "C" {
-    fn localtime_r(t: *const i64, tm: *mut Tm) -> *mut Tm;
-}
+pub struct Local { pub y: i32, pub mon: usize, pub d: i32, pub h: i32, pub min: i32, /** Sunday is 0. */ pub wday: usize }
 
-pub struct Local { pub y: i32, pub mon: usize, pub d: i32, pub h: i32, pub min: i32 }
-
+/// A moment on this computer's clock.
 pub fn local(t: i64) -> Local {
-    let mut tm = Tm::default();
-    unsafe { localtime_r(&t, &mut tm) };
-    Local { y: tm.year + 1900, mon: tm.mon as usize, d: tm.mday, h: tm.hour, min: tm.min }
+    let o = time::OffsetDateTime::from_unix_timestamp(t).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let o = o.to_offset(offset(o));
+    Local { y: o.year(), mon: o.month() as usize - 1, d: o.day() as i32, h: o.hour() as i32, min: o.minute() as i32, wday: o.weekday().number_days_from_sunday() as usize }
 }
+#[cfg(unix)]
+fn offset(o: time::OffsetDateTime) -> time::UtcOffset {
+    // localtime_r itself: `time` won't ask it in a program with threads.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Tm { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, gmtoff: i64, zone: usize }
+    extern "C" { fn localtime_r(t: *const i64, tm: *mut Tm) -> *mut Tm; }
+    let mut tm = Tm::default();
+    unsafe { localtime_r(&o.unix_timestamp(), &mut tm) };
+    time::UtcOffset::from_whole_seconds(tm.gmtoff as i32).unwrap_or(time::UtcOffset::UTC)
+}
+#[cfg(not(unix))]
+fn offset(o: time::OffsetDateTime) -> time::UtcOffset { time::UtcOffset::local_offset_at(o).unwrap_or(time::UtcOffset::UTC) }
+
+/// Midnight on this computer's clock at the start of a day, `add` days on.
+pub fn midnight(y: i64, m: i64, d: i64, add: i64) -> i64 {
+    let utc = (days_from_civil(y, m, d) + add) * 86400;
+    let off = |t: i64| offset(time::OffsetDateTime::from_unix_timestamp(t).unwrap_or(time::OffsetDateTime::UNIX_EPOCH)).whole_seconds() as i64;
+    let t = utc - off(utc);
+    utc - off(t) // (right on the day the clocks change, too)
+}
+pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/// "Mar 4, 2026"
+pub fn short_date(t: i64) -> String { let l = local(t); format!("{} {}, {}", MONTHS[l.mon.min(11)], l.d, l.y) }
 
 pub fn clock_time(t: i64) -> String {
     let l = local(t);
@@ -177,35 +195,48 @@ pub fn long_date(t: i64) -> String {
 
 // ── Files ────────────────────────────────────────────────────────────────────
 
+pub fn home() -> PathBuf { std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| ".".into()) }
+
 /// The Go client's folder, so both use the same accounts, servers and pins.
 /// CHRISCORD_CONFIG points it elsewhere (a copy to experiment on).
 pub fn config_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CHRISCORD_CONFIG").filter(|d| !d.is_empty()) {
-        return d.into();
-    }
-    xdg("XDG_CONFIG_HOME", ".config").join("chriscord")
+    if let Some(d) = std::env::var_os("CHRISCORD_CONFIG").filter(|d| !d.is_empty()) { return d.into(); }
+    // (Where Go's os.UserConfigDir says.)
+    if cfg!(windows) { var("APPDATA", "AppData/Roaming") } else if cfg!(target_os = "macos") { home().join("Library/Application Support") } else { var("XDG_CONFIG_HOME", ".config") }.join("chriscord")
 }
 
 pub fn cache_dir() -> PathBuf {
-    xdg("XDG_CACHE_HOME", ".cache").join("chriscord-rust")
+    if cfg!(windows) { var("LOCALAPPDATA", "AppData/Local") } else if cfg!(target_os = "macos") { home().join("Library/Caches") } else { var("XDG_CACHE_HOME", ".cache") }.join("chriscord-rust")
 }
 
-fn xdg(var: &str, sub: &str) -> PathBuf {
-    match std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()) {
-        Some(p) => p,
-        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into())).join(sub),
-    }
+fn var(name: &str, sub: &str) -> PathBuf { std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(sub)) }
+
+/// Opens a web address, file or folder with whatever the desktop uses for it.
+/// On Windows, runs a program without a console window flashing up.
+pub fn quiet(c: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+    c
+}
+pub fn open_outside(what: &str) -> Res<()> {
+    use std::process::{Command, Stdio};
+    let mut c = if cfg!(windows) { let mut c = Command::new("rundll32"); c.args(["url.dll,FileProtocolHandler", what]); c } else { let mut c = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }); c.arg(what); c };
+    let mut k = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| if cfg!(target_os = "linux") { "xdg-open isn't installed".to_string() } else { e.to_string() })?;
+    std::thread::spawn(move || k.wait());
+    Ok(())
 }
 
 /// Private to the user, and replaced in one go: a crash leaves the old file.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Res<()> {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = path.parent().ok_or("no folder")?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+    let (mut mk, mut open) = (std::fs::DirBuilder::new(), std::fs::OpenOptions::new());
+    #[cfg(unix)] { use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt}; mk.mode(0o700); open.mode(0o600); }
+    mk.recursive(true).create(dir).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+    let mut f = open.write(true).create(true).truncate(true).open(&tmp).map_err(|e| e.to_string())?;
     f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+    drop(f);
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 

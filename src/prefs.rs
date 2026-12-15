@@ -58,7 +58,7 @@ pub fn set_ask_where(on: bool) -> Res<()> { change(&file("downloads.json"), |j| 
 pub fn downloads() -> (PathBuf, bool) {
     let mine = PathBuf::from(read(&file("downloads.json")).s("folder"));
     if mine.is_absolute() && mine.is_dir() { return (mine, false); }
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let home = util::home();
     let cfg = std::env::var_os("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from);
     let named = std::fs::read_to_string(cfg.join("user-dirs.dirs")).ok().and_then(|s| {
         let v = s.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?.trim_matches('"').replacen("$HOME", &home.to_string_lossy(), 1);
@@ -70,30 +70,80 @@ pub fn set_downloads(dir: Option<&Path>) -> Res<()> { change(&file("downloads.js
 
 // ── Opening at sign-in ───────────────────────────────────────────────────────
 
-// Its own entry, next to the Go client's: they're two programs.
-fn autostart() -> PathBuf { std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"), PathBuf::from).join("autostart/chriscord-rust.desktop") }
-pub fn starts_up() -> bool {
-    let Ok(s) = std::fs::read_to_string(autostart()) else { return false };
-    !s.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| matches!((k.trim(), v.trim().to_lowercase().as_str()), ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false")))
+#[cfg(windows)]
+mod startup {
+    use super::*;
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const NAME: &str = "Chriscord Rust";
+    fn reg(a: &[&str]) -> bool { util::quiet(std::process::Command::new("reg").args(a)).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) }
+    pub fn starts_up() -> bool { reg(&["query", KEY, "/v", NAME]) }
+    pub fn set_starts_up(on: bool) -> Res<()> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let ok = if on { reg(&["add", KEY, "/v", NAME, "/d", &format!("\"{}\"", exe.display()), "/f"]) } else { !starts_up() || reg(&["delete", KEY, "/v", NAME, "/f"]) };
+        if ok { Ok(()) } else { Err("Windows didn't take that".into()) }
+    }
 }
-pub fn set_starts_up(on: bool) -> Res<()> {
-    if !on { return match std::fs::remove_file(autostart()) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()), _ => Ok(()) }; }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    // Escaped twice: once for the Exec line, once for the file.
-    let mut q = String::from("\"");
-    for c in exe.to_string_lossy().chars() { match c { '\\' => q += r"\\\\", '"' | '`' | '$' => { q += r"\\"; q.push(c); } '%' => q += "%%", c => q.push(c) } }
-    q.push('"');
-    util::write_atomic(&autostart(), format!("[Desktop Entry]\nType=Application\nName=Chriscord Rust\nComment=Voice and text chat\nExec={q}\nIcon=chriscord\nStartupWMClass=chriscord-rust\nTerminal=false\nX-GNOME-Autostart-enabled=true\n").as_bytes())
+#[cfg(target_os = "macos")]
+mod startup {
+    use super::*;
+    fn file() -> PathBuf { util::home().join("Library/LaunchAgents/app.chriscord.rust.plist") }
+    pub fn starts_up() -> bool { file().exists() }
+    pub fn set_starts_up(on: bool) -> Res<()> {
+        if !on { return match std::fs::remove_file(file()) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()), _ => Ok(()) }; }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
+        util::write_atomic(&file(), format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>app.chriscord.rust</string><key>ProgramArguments</key><array><string>{exe}</string></array><key>RunAtLoad</key><true/></dict></plist>\n").as_bytes())
+    }
 }
+#[cfg(not(any(windows, target_os = "macos")))]
+mod startup {
+    use super::*;
+    // Its own entry, next to the Go client's: they're two programs.
+    fn autostart() -> PathBuf { std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| util::home().join(".config"), PathBuf::from).join("autostart/chriscord-rust.desktop") }
+    pub fn starts_up() -> bool {
+        let Ok(s) = std::fs::read_to_string(autostart()) else { return false };
+        !s.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| matches!((k.trim(), v.trim().to_lowercase().as_str()), ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false")))
+    }
+    pub fn set_starts_up(on: bool) -> Res<()> {
+        if !on { return match std::fs::remove_file(autostart()) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()), _ => Ok(()) }; }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        // Escaped twice: once for the Exec line, once for the file.
+        let mut q = String::from("\"");
+        for c in exe.to_string_lossy().chars() { match c { '\\' => q += r"\\\\", '"' | '`' | '$' => { q += r"\\"; q.push(c); } '%' => q += "%%", c => q.push(c) } }
+        q.push('"');
+        util::write_atomic(&autostart(), format!("[Desktop Entry]\nType=Application\nName=Chriscord Rust\nComment=Voice and text chat\nExec={q}\nIcon=chriscord\nStartupWMClass=chriscord-rust\nTerminal=false\nX-GNOME-Autostart-enabled=true\n").as_bytes())
+    }
+}
+pub use startup::*;
 
 // ── What this program is using ───────────────────────────────────────────────
 
 /// Memory that's its own in bytes, and processor time so far in ticks
 /// (1/100 s), for this process.
+#[cfg(target_os = "linux")]
 pub fn usage() -> (u64, u64) {
     let kb: u64 = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default().lines().filter(|l| l.starts_with("Private_Clean:") || l.starts_with("Private_Dirty:")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum();
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     let f: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split_whitespace().collect();
     let t = |i: usize| f.get(i).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
     (kb * 1024, t(11) + t(12))
+}
+#[cfg(windows)]
+pub fn usage() -> (u64, u64) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Mem { size: u32, faults: u32, n: [usize; 8], private: usize }
+    #[link(name = "kernel32")]
+    extern "system" { fn GetCurrentProcess() -> isize; fn K32GetProcessMemoryInfo(p: isize, m: *mut Mem, size: u32) -> i32; fn GetProcessTimes(p: isize, made: *mut u64, ended: *mut u64, kernel: *mut u64, user: *mut u64) -> i32; }
+    let (mut m, mut t) = (Mem::default(), [0u64; 4]);
+    m.size = std::mem::size_of::<Mem>() as u32;
+    unsafe { let p = GetCurrentProcess(); K32GetProcessMemoryInfo(p, &mut m, m.size); let [a, b, c, d] = &mut t; GetProcessTimes(p, a, b, c, d); }
+    (m.private as u64, (t[2] + t[3]) / 100_000) // (given in 100 ns)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn usage() -> (u64, u64) {
+    let o = std::process::Command::new("ps").args(["-o", "rss=,time=", "-p", &std::process::id().to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut f = o.split_whitespace();
+    let kb: u64 = f.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let secs = f.next().unwrap_or("").split(':').fold(0.0, |a, x| a * 60.0 + x.parse::<f64>().unwrap_or(0.0));
+    (kb * 1024, (secs * 100.0) as u64)
 }

@@ -2,8 +2,39 @@
 //! what asks the desktop portal), run in a second, short-lived copy of this
 //! program: `chriscord-rust --pick-files`. That way GTK is never loaded into the
 //! client itself, and needn't be installed for the rest to work — zenity or
-//! kdialog do instead.
+//! kdialog do instead. On Windows and macOS it's the system's own (rfd).
 
+use std::path::PathBuf;
+
+/// What's being chosen.
+#[derive(Clone, Copy, PartialEq)]
+pub enum What { Files, Picture, Program, Folder, Save }
+/// Where to save a file, starting from `dir` and `name`.
+pub fn save(dir: &std::path::Path, name: &str) -> Result<Option<PathBuf>, String> { ask(What::Save, &dir.to_string_lossy(), name).map(|v| v.into_iter().next()) }
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn child(_: &[String]) -> i32 { 1 }
+#[cfg(any(windows, target_os = "macos"))]
+pub fn ask(what: What, folder: &str, name: &str) -> Result<Vec<PathBuf>, String> {
+    let d = rfd::AsyncFileDialog::new();
+    let d = if folder.is_empty() { d } else { d.set_directory(folder) };
+    let d = if name.is_empty() { d } else { d.set_file_name(name) };
+    Ok(pollster::block_on(async {
+        match what {
+            What::Files => d.set_title("Attach files").pick_files().await.unwrap_or_default(),
+            What::Picture => d.set_title("Choose a picture").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file().await.into_iter().collect(),
+            What::Program => d.set_title("Choose the game's program").pick_file().await.into_iter().collect(),
+            What::Folder => d.set_title("Choose a folder").pick_folder().await.into_iter().collect(),
+            What::Save => d.set_title("Save as").save_file().await.into_iter().collect(),
+        }
+    }).into_iter().map(|f| f.path().to_path_buf()).collect())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use desktop::*;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod desktop {
+use super::What;
 use std::ffi::{c_char, c_int, c_void, CStr, OsStr};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -24,9 +55,6 @@ pub unsafe fn sym(lib: &CStr, name: &CStr) -> Option<P> {
 
 const NO_GTK: i32 = 3;
 
-/// What's being chosen.
-#[derive(Clone, Copy, PartialEq)]
-pub enum What { Files, Picture, Program, Folder, Save }
 const KINDS: [(What, &CStr, &CStr, c_int); 5] = [(What::Files, c"Attach files", c"Attach", 0), (What::Picture, c"Choose a picture", c"Choose", 0), (What::Program, c"Choose the game's program", c"Choose", 0), (What::Folder, c"Where downloads go", c"Choose", 2), (What::Save, c"Save as", c"Save", 1)];
 
 /// The second copy (`--pick-files <kind> [folder] [name]`): shows the
@@ -74,5 +102,4 @@ pub fn ask(what: What, folder: &str, name: &str) -> Result<Vec<PathBuf>, String>
     if let Some(o) = run(&mut k) { return Ok(split(&o.stdout, b'\n')); }
     Err(format!("There's no file chooser here (GTK 3, zenity or kdialog).{}", if what == What::Files { " Drag files in, or copy and paste them" } else { "" }))
 }
-/// Where to save a file, starting from `dir` and `name`.
-pub fn save(dir: &std::path::Path, name: &str) -> Result<Option<PathBuf>, String> { ask(What::Save, &dir.to_string_lossy(), name).map(|v| v.into_iter().next()) }
+}

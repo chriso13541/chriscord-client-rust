@@ -1,0 +1,13 @@
+// Stands in for circl, which can't be fetched where this runs: the sizes
+// are right, the signatures mean nothing (the pretend service lets them by).
+package mldsa65
+import "crypto"
+const ( PublicKeySize = 1952; SignatureSize = 3309; SeedSize = 32 )
+type PublicKey struct{ b [PublicKeySize]byte }
+type PrivateKey struct{ pk PublicKey }
+func (p *PublicKey) Bytes() []byte { return p.b[:] }
+func (p *PublicKey) UnmarshalBinary(b []byte) error { copy(p.b[:], b); return nil }
+func (s *PrivateKey) Public() crypto.PublicKey { return &s.pk }
+func NewKeyFromSeed(a *[SeedSize]byte) (*PublicKey, *PrivateKey) { s := &PrivateKey{}; copy(s.pk.b[:], a[:]); return &s.pk, s }
+func SignTo(s *PrivateKey, m, ctx []byte, r bool, sig []byte) error { return nil }
+func Verify(p *PublicKey, m, ctx, sig []byte) bool { return true }

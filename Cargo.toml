@@ -1,8 +1,8 @@
 [package]
 name = "chriscord-client-rust"
-version = "0.0.2"
+version = "0.1.0"
 edition = "2021"
-rust-version = "1.87"
+rust-version = "1.89"
 description = "Native Rust desktop client for Chriscord servers"
 publish = false
 
@@ -10,9 +10,39 @@ publish = false
 name = "chriscord-rust"
 path = "src/main.rs"
 
-# No crates on purpose: everything comes from std and the system libraries
-# listed in build.rs (the ones a GTK desktop already has loaded).
+[features]
+# Speaks Wayland itself when run with CHRISCORD_WAYLAND=1 (no dropping files on it there).
+wayland = ["winit/wayland", "winit/wayland-dlopen", "winit/wayland-csd-adwaita", "softbuffer/wayland", "softbuffer/wayland-dlopen", "arboard/wayland-data-control"]
+
 [dependencies]
+# Crypto and TLS. rustls offers X25519MLKEM768 first, on every system.
+aws-lc-rs = "1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "0.8"
+argon2 = { version = "0.6", features = ["parallel", "zeroize"] }
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
+ml-dsa = { version = "0.1", features = ["zeroize"] }
+zeroize = "1"
+polling = "3"
+
+# The window, and drawing into it without needing a graphics card.
+winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
+cosmic-text = "0.19"
+zeno = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+fast_image_resize = "6"
+arboard = { version = "3.7", features = ["image-data"] }
+time = { version = "0.3", features = ["local-offset"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+unicode-normalization = "0.1.26"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd = { version = "0.15", default-features = false }
+pollster = "0.4"
 
 [profile.release]
 opt-level = 3
@@ -21,8 +51,11 @@ codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 
-# The crypto is far too slow unoptimised (unlocking would take a minute).
+# Pictures, text and crypto are far too slow unoptimised.
 [profile.dev]
 opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
 [profile.test]
-opt-level = 2
+opt-level = 1

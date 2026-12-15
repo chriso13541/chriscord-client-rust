@@ -135,7 +135,7 @@ impl App {
     fn s(&mut self) -> &mut Settings { self.set.as_mut().unwrap() }
     pub fn saved(&mut self, t: &str, ok: bool) { if let Some(s) = &mut self.set { s.saved = Some((t.into(), Instant::now(), ok)); } }
     fn kept(&mut self, r: crate::util::Res<()>) { match r { Ok(()) => self.saved("Saved", true), Err(e) => { self.saved("Couldn't save", false); self.toast(e); } } }
-    pub fn save_client(&mut self) { let r = prefs::save_client(&self.slug, &self.client); video::set(&self.client); self.kept(r); }
+    pub fn save_client(&mut self) { let r = prefs::save_client(&self.slug, &self.client); video::set(&self.client); self.kept(r); self.send(Cmd::Sync); }
 
     // ── Pieces ───────────────────────────────────────────────────────────────
 
@@ -338,7 +338,7 @@ impl App {
         y += 22.0;
         let nick = self.boxes[&Box_::S("p-nick")].text.trim().to_string();
         let s = self.set.take().unwrap();
-        let c = Card { shown: if nick.is_empty() { me.clone() } else { nick }, user: me.clone(), bio: self.boxes[&Box_::S("p-bio")].text.trim().into(), tint: s.tint, since: String::new(), banner: match &s.banner { Banner::New(_, i) => Some(i), Banner::Kept => s.old_banner.as_ref(), Banner::Gone => None }, own: true, buttons: false, status: "online", line: String::new(), imported: Json::Null };
+        let c = Card { shown: if nick.is_empty() { me.clone() } else { nick }, user: me.clone(), bio: self.boxes[&Box_::S("p-bio")].text.trim().into(), tint: s.tint, since: String::new(), banner: match &s.banner { Banner::New(_, i) => Some(i), Banner::Kept => s.old_banner.as_ref(), Banner::Gone => None }, own: true, status: "online", ..Default::default() };
         let h = self.paint_card(&c, x, y, true);
         drop(c);
         self.set = Some(s);
@@ -385,7 +385,7 @@ impl App {
         let (ic, c, main, sub) = if !online { ("devices", muted(), "Offline".to_string(), "This account is only on this computer.".to_string()) }
             else if gone { ("warning", YELLOW, "Not online any more".into(), "chriscord.app doesn’t have this account. The account on this computer is fine.".into()) }
             else if let Some(e) = err { ("warning", YELLOW, format!("Online as {name}"), format!("Couldn’t check: {e}")) }
-            else { ("verified_user", GREEN, format!("Online as {name}"), sync.map_or("Not synced yet".into(), |t| format!("Last synced {} by the Go client", ago(t)))) };
+            else { ("verified_user", GREEN, format!("Online as {name}"), sync.map_or("Not synced yet".into(), |t| format!("Last synced {}", ago(t)))) };
         self.card(r(p.x, p.y, p.w, 66.0));
         self.g.icon(ic, p.x + 16.0, p.y + 22.0, 22.0, c);
         self.g.textc(&main, p.x + 50.0, p.y + 24.0, st(14.72, 400).max(p.w - 70.0), strong());
@@ -397,10 +397,34 @@ impl App {
         p.y += 20.0;
         if !online || gone {
             if gone { self.grey(p.x, p.y, "Keep It Offline", "", act("online-forget", ""), true); p.y += 50.0; }
-            self.later(p, "Making an account online is done in the Go client (Settings › Account). It uses the same account folder, so afterwards this page shows your username, email, computers and the rest, and you can change them here.");
+            if gone { return; }
+            self.say(p, "This account lives only on this computer. Making it online lets you sign in on your other computers with a password, keeps your profile, appearance and saved servers in sync, and lists your username with your public key on chriscord.app, so people can check it’s really you.");
+            p.y += 8.0;
+            self.say(p, "Everything that syncs is encrypted on this computer first. chriscord.app can’t read it and never sees your password. Your email is only for a confirmation link.");
+            p.y += 16.0;
+            self.tag(p, "Username");
+            if !self.boxes.contains_key(&Box_::S("n-user")) { let m = crate::account::meta(&self.slug).s("username"); self.need(Box_::S("n-user"), false, false); self.field(Box_::S("n-user")).set(&m); }
+            self.line_box(p, Box_::S("n-user"), "", false);
+            self.say(p, "2–32 letters, numbers, _ . or -. You can change it later; your key stays the same.");
+            p.y += 14.0;
+            self.tag(p, "Email");
+            self.line_box(p, Box_::S("n-mail"), "", false);
+            p.y += 10.0;
+            self.tag(p, "Password");
+            self.line_box(p, Box_::S("n-pass"), "At least 10 characters", true);
+            self.line_box(p, Box_::S("n-pass2"), "Type it again", true);
+            self.say(p, "For signing in on other computers. This computer keeps using your passphrase.");
+            self.told(p, "make");
+            p.y += 14.0;
+            let busy = self.s().busy == Some("make");
+            self.button(if busy { "Making it online…" } else { "Make Account Online" }, r(p.x, p.y, 190.0, 34.0), 13.6, accent(), WHITE, act("online", "make"));
+            p.y += 50.0;
             return;
         }
-        self.later(p, "Your profile, appearance and servers are synced by the Go client. Changes you make here go up the next time it runs.");
+        self.say(p, "Your profile, appearance and servers are kept the same on every computer you’re signed in to: what you change goes up a few seconds later.");
+        p.y += 8.0;
+        self.grey(p.x, p.y, "Sync Now", "refresh", act("online-sync", ""), true);
+        p.y += 56.0;
         if acc.is_null() { let b = self.s().busy.is_some(); self.say(p, if b { "Asking chriscord.app…" } else { "Couldn’t get the account’s details. Open this page again to retry." }); return; }
         self.tag(p, "Username");
         self.row_box(p, "a-user", &acc.s("username"), "", false, "Change", "username");
@@ -469,6 +493,13 @@ impl App {
     pub fn online_answer(&mut self, what: &str, got: crate::util::Res<Json>) {
         let Some(s) = &mut self.set else { return };
         s.busy = None;
+        if what == "make" {
+            match got {
+                Ok(_) => { for b in ["n-pass", "n-pass2", "n-user", "n-mail"] { self.boxes.remove(&Box_::S(b)); } if matches!(self.focus, Some(Box_::S(_))) { self.focus = None; } self.cloud("status", Json::obj()); }
+                Err(e) => { s.said.insert(what.into(), (e, false)); }
+            }
+            return;
+        }
         match got {
             Ok(j) => {
                 s.online = j.clone();
@@ -484,6 +515,8 @@ impl App {
             Err(e) => { s.said.insert(what.into(), (e, false)); }
         }
     }
+    /// A recovery key, shown this once.
+    pub fn recovery_key(&mut self, key: &str) { self.token_dialog("Save Your Recovery Key", "If you forget your chriscord.app password, this key is the only way back into your online account. Nobody can reset it for you, because nobody else can open your data. It’s only shown this once.", key.into(), "I’ve saved it somewhere safe"); }
     /// Something shown once, to be copied.
     fn token_dialog(&mut self, title: &str, text: &str, token: String, saved: &str) { self.dialog = Some(Dialog::Token { title: title.into(), text: text.into(), token, link: String::new(), saved: saved.into(), ok: false }); }
 
@@ -632,7 +665,7 @@ impl App {
         let spells = self.spell.works();
         self.boxed_tick(p, &[
             ("Check spelling while typing", self.client.b("spellcheck"), "c-spell", if spells { "Misspelled words get a red underline in the message box; right-click one for suggestions or to add it to your dictionary.".into() } else { "There’s no spell checker on this computer: install Enchant and a dictionary (hunspell-en-us, say).".into() }),
-            ("Make link previews for links I send", self.client.b("linkPreviews"), "c-previews", "Kept for the Go client: this one doesn’t make or show link previews yet, so links are sent without one.".into())]);
+            ("Make link previews for links I send", self.client.b("linkPreviews"), "c-previews", "This app looks at the page and puts the title and picture inside your message, encrypted. The site sees your computer ask for it; nobody else has to, and the server never sees the link.".into())]);
         let ring = self.client.s("ringStyle");
         let w = p.w;
         self.g.round(r(p.x, p.y, w, 140.0), 8.0, bg1());
@@ -1048,7 +1081,7 @@ impl App {
 
     fn page_search(&mut self, p: &mut Pen) {
         self.h2(p, "Search");
-        self.later(p, "Searching isn’t in this client yet. The Go client searches by keeping a copy of each server’s history in your account’s folder, and you can look after that copy from here.");
+        self.later(p, "This client searches by going back through the server’s history each time, newest first. The Go client can also keep a copy of it in your account’s folder to search faster, and you can look after that copy from here.");
         self.say(p, "Messages are end-to-end encrypted, so the server can’t search them — the app does. The copy is encrypted with your account’s key so only you can open it.");
         p.y += 18.0;
         let here = self.screen == Screen::Chat;
@@ -1074,7 +1107,7 @@ impl App {
         self.card(q);
         self.logo(q.x + 20.0, q.y + 18.0, 12.8, muted());
         self.g.text(concat!("Version ", env!("CARGO_PKG_VERSION")), q.x + 20.0, q.y + 42.0, st(21.6, 700), strong());
-        self.g.text(&format!("Rust client · {}", crate::crypto::openssl_version()), q.x + 20.0, q.y + 76.0, st(13.12, 400).max(q.w - 40.0), muted());
+        self.g.text("Rust client · drawn on the processor, so any graphics card will do", q.x + 20.0, q.y + 76.0, st(13.12, 400).max(q.w - 40.0), muted());
         let l = self.g.layout("Source on GitHub", st(13.12, 400), &[]);
         let b = r(q.right() - l.w - 20.0, q.y + 76.0, l.w, l.h);
         self.g.draw(&l, b.x, b.y, accent());
@@ -1109,6 +1142,7 @@ impl App {
 
     pub fn chosen_file(&mut self, then: &str, got: Result<Option<std::path::PathBuf>, String>) {
         let p = match got { Ok(Some(p)) => p, Ok(None) => return, Err(e) => return self.toast(e) };
+        if then == "account-key" { self.x.import = Some(p); self.error.clear(); self.focus(Some(Box_::S("im-pass"))); return; }
         if self.set.is_none() { return; }
         match then {
             "pfp" | "banner" | "look" => {
@@ -1221,6 +1255,11 @@ impl App {
                 let t = |a: &App, b: &'static str| a.boxes.get(&Box_::S(b)).map(|f| f.text.clone()).unwrap_or_default();
                 let no = |a: &mut App, w: &str, e: &str| { a.s().said.insert(w.into(), (e.into(), false)); };
                 match arg {
+                    "make" => {
+                        let (n, m, w, w2) = (t(self, "n-user").trim().to_string(), t(self, "n-mail").trim().to_string(), t(self, "n-pass"), t(self, "n-pass2"));
+                        if let Err(e) = crate::cloud::good_name(&n) { no(self, "make", &e); } else if !m.contains('@') { no(self, "make", "Enter your email address."); } else if w.chars().count() < 10 { no(self, "make", "Use at least 10 characters for the password."); } else if w != w2 { no(self, "make", "The passwords don’t match."); }
+                        else { self.s().said.remove("make"); self.s().busy = Some("make"); self.send(Cmd::GoOnline { name: n, email: m, pass: w }); }
+                    }
                     "username" => { let n = t(self, "a-user").trim().to_string(); self.cloud("username", jobj! { "name": n }); }
                     "email" => { let n = t(self, "a-mail"); self.cloud("email", jobj! { "email": n }); }
                     "resend" => self.cloud("resend", Json::obj()),
@@ -1231,6 +1270,7 @@ impl App {
                 }
             }
             "device" => { let id = arg.parse().unwrap_or(-1); if self.s().sure == id { self.s().sure = -1; self.cloud("devices.remove", jobj! { "id": id }); } else { self.s().sure = id; } }
+            "online-sync" => { self.send(Cmd::Sync); self.toast("Syncing…"); }
             "online-forget" => { let x = std::fs::remove_file(prefs::account_dir(&self.slug).join("cloud.json")).map_err(|e| e.to_string()); self.kept(x); }
             // Bots
             "bot-form" => { let s = self.s(); (s.bot_form, s.bot_rules, s.bot_perms) = (!arg.is_empty(), false, bots::ASK); self.error.clear(); if !arg.is_empty() { self.need(Box_::S("b-name"), false, false); self.focus(Some(Box_::S("b-name"))); } }

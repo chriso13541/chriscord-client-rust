@@ -75,11 +75,15 @@ fn lock_key(pass: &str, salt: &[u8], t: u32, m: u32, p: u32) -> [u8; 32] {
 }
 
 pub fn unlock(slug: &str, pass: &str) -> Res<Identity> {
-    let dir = accounts_dir().join(slug);
-    let j = read_json(&dir.join("identity.json")).ok_or("couldn't read this account's identity.json")?;
+    let j = read_json(&accounts_dir().join(slug).join("identity.json")).ok_or("couldn't read this account's identity.json")?;
+    let id = from_seed(slug, opened(&j, pass)?)?;
+    set_active(slug)?;
+    Ok(id)
+}
+/// The key inside an identity.json.
+fn opened(j: &Json, pass: &str) -> Res<[u8; 32]> {
     let bad = |what: &str| format!("identity.json has a corrupt {what}");
-    let public = j.s("public_key").to_lowercase();
-    unhex_n::<32>(&public).ok_or(bad("public key"))?;
+    unhex_n::<32>(&j.s("public_key").to_lowercase()).ok_or(bad("public key"))?;
     let salt = unhex(j.get("kdf_salt").str()).ok_or(bad("salt"))?;
     let nonce = unhex_n::<12>(j.get("nonce").str()).ok_or(bad("nonce"))?;
     let ct = unhex(j.get("ciphertext").str()).ok_or(bad("ciphertext"))?;
@@ -89,12 +93,87 @@ pub fn unlock(slug: &str, pass: &str) -> Res<Identity> {
     let mut key = lock_key(pass, &salt, t as u32, m as u32, p as u32);
     let seed = Aead::Aes256Gcm.open(&key, &nonce, b"", &ct);
     crypto::wipe(&mut key);
-    let seed: [u8; 32] = seed.ok_or("incorrect passphrase")?.try_into().map_err(|_| bad("ciphertext"))?;
+    seed.ok_or("incorrect passphrase")?.try_into().map_err(|_| bad("ciphertext"))
+}
+
+/// What's in an account key: a folder, a .zip, or the encrypted file the Go
+/// client exports (the same .zip, locked with the account's passphrase).
+fn bundle(from: &Path, pass: &str) -> Res<impl Fn(&str) -> Option<Vec<u8>>> {
+    const MOST: u64 = 64 << 20;
+    let mut files: Vec<(String, Vec<u8>)> = vec![];
+    let want = |n: &str| ["identity.json", "account.json", "pfp.png", "banner.png", "client-settings.json", "servers.json"].contains(&n);
+    if from.is_dir() {
+        for f in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() { let n = f.file_name().to_string_lossy().into_owned(); if want(&n) { files.push((n, std::fs::read(f.path()).map_err(|e| e.to_string())?)); } }
+    } else {
+        if std::fs::metadata(from).map_err(|e| format!("couldn't read that: {e}"))?.len() > MOST { return Err("that's too large to be an account key".into()); }
+        let mut d = std::fs::read(from).map_err(|e| format!("couldn't read that: {e}"))?;
+        if let Some(x) = d.strip_prefix(b"CCAK1") {
+            if x.len() < 28 { return Err("account key file is corrupt".into()); }
+            let mut key = lock_key(pass, &x[..16], 3, 64 * 1024, 4);
+            let open = Aead::Aes256Gcm.open(&key, x[16..28].try_into().unwrap(), b"", &x[28..]);
+            crypto::wipe(&mut key);
+            d = open.ok_or("incorrect passphrase")?;
+        }
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(d)).map_err(|_| "that isn't an account key")?;
+        for i in 0..z.len().min(1000) {
+            let Ok(f) = z.by_index(i) else { continue };
+            let Ok(n) = f.name().map(|n| n.rsplit(['/', '\\']).next().unwrap_or("").to_string()) else { continue };
+            if !want(&n) { continue; }
+            let mut b = vec![];
+            std::io::Read::read_to_end(&mut std::io::Read::take(f, MOST), &mut b).map_err(|e| e.to_string())?;
+            files.push((n, b));
+        }
+    }
+    Ok(move |n: &str| files.iter().find(|f| f.0 == n).map(|f| f.1.clone()))
+}
+
+/// Brings an account in from its key. The passphrase is checked first, so a
+/// wrong one changes nothing here.
+pub fn import(from: &Path, pass: &str) -> Res<Identity> {
+    let get = bundle(from, pass)?;
+    let raw = get("identity.json").ok_or("there's no identity.json in that")?;
+    let j = String::from_utf8(raw.clone()).ok().and_then(|t| Json::parse(&t)).ok_or("identity.json isn't valid")?;
+    let seed = opened(&j, pass)?;
+    let id = Identity::new("", seed);
+    if id.id != j.s("public_key").to_lowercase() { return Err("identity.json is corrupt (key mismatch)".into()); }
+    let slug = id.id[..16].to_string();
+    let dir = accounts_dir().join(&slug);
+    util::write_atomic(&dir.join("identity.json"), &raw)?;
+    for n in ["account.json", "pfp.png", "banner.png", "client-settings.json"] { if let Some(d) = get(n) { util::write_atomic(&dir.join(n), &d)?; } }
+    if !dir.join("account.json").exists() { util::write_atomic(&dir.join("account.json"), jobj! { "username": "unnamed" }.pretty().as_bytes())?; }
+    // Servers you don't have here yet.
+    if let Some(v) = get("servers.json").and_then(|d| String::from_utf8(d).ok()).and_then(|t| Json::parse(&t)) {
+        let mut have = servers_json();
+        for s in v.arr() { let d = s.s("domain"); if !d.is_empty() && !have.iter().any(|h| crate::net::host_port(h.get("domain").str()) == crate::net::host_port(&d)) { have.push(s.clone()); } }
+        save_servers(have);
+    }
+    let id = from_seed(&slug, seed)?;
+    set_active(&slug)?;
+    Ok(id)
+}
+
+/// The account in a folder, given its key — if it's that account's key.
+pub fn from_seed(slug: &str, seed: [u8; 32]) -> Res<Identity> {
+    let dir = accounts_dir().join(slug);
+    let public = read_json(&dir.join("identity.json")).ok_or("couldn't read this account's identity.json")?.s("public_key").to_lowercase();
     let name = read_json(&dir.join("account.json")).map(|j| j.s("username")).filter(|n| !n.is_empty()).unwrap_or("unnamed".into());
     let id = Identity::new(&name, seed);
     if id.id != public { return Err("identity.json is corrupt (key mismatch)".into()); }
-    util::write_atomic(&config_dir().join("active_account"), slug.as_bytes())?;
     Ok(id)
+}
+pub fn set_active(slug: &str) -> Res<()> { util::write_atomic(&config_dir().join("active_account"), slug.as_bytes()) }
+
+/// Keeps an account's key here, locked with a passphrase.
+pub fn write_identity(id: &Identity, pass: &str) -> Res<()> {
+    let (salt, nonce): ([u8; 16], [u8; 12]) = (crypto::random_n(), crypto::random_n());
+    let mut key = lock_key(pass, &salt, 3, 64 * 1024, 4);
+    let ct = Aead::Aes256Gcm.seal(&key, &nonce, b"", &id.seed);
+    crypto::wipe(&mut key);
+    let identity = jobj! {
+        "public_key": &id.id, "kdf": "argon2id", "kdf_salt": hex(&salt), "kdf_time": 3i64, "kdf_memory_kib": 65536i64, "kdf_threads": 4i64,
+        "cipher": "aes-256-gcm", "nonce": hex(&nonce), "ciphertext": hex(&ct), "created_at": util::rfc3339(util::now()),
+    };
+    util::write_atomic(&accounts_dir().join(&id.id[..16]).join("identity.json"), identity.pretty().as_bytes())
 }
 
 pub fn create(username: &str, pass: &str) -> Res<Identity> {
@@ -103,19 +182,9 @@ pub fn create(username: &str, pass: &str) -> Res<Identity> {
     if pass.is_empty() { return Err("passphrase cannot be empty".into()); }
     let id = Identity::new(username, crypto::random_n());
     let slug = id.id[..16].to_string();
-    let dir = accounts_dir().join(&slug);
-    let (salt, nonce): ([u8; 16], [u8; 12]) = (crypto::random_n(), crypto::random_n());
-    let mut key = lock_key(pass, &salt, 3, 64 * 1024, 4);
-    let ct = Aead::Aes256Gcm.seal(&key, &nonce, b"", &id.seed);
-    crypto::wipe(&mut key);
-    let at = util::rfc3339(util::now());
-    let identity = jobj! {
-        "public_key": &id.id, "kdf": "argon2id", "kdf_salt": hex(&salt), "kdf_time": 3i64, "kdf_memory_kib": 65536i64, "kdf_threads": 4i64,
-        "cipher": "aes-256-gcm", "nonce": hex(&nonce), "ciphertext": hex(&ct), "created_at": at.as_str(),
-    };
-    util::write_atomic(&dir.join("identity.json"), identity.pretty().as_bytes())?;
-    util::write_atomic(&dir.join("account.json"), jobj! { "username": username, "created_at": at }.pretty().as_bytes())?;
-    util::write_atomic(&config_dir().join("active_account"), slug.as_bytes())?;
+    write_identity(&id, pass)?;
+    util::write_atomic(&accounts_dir().join(&slug).join("account.json"), jobj! { "username": username, "created_at": util::rfc3339(util::now()) }.pretty().as_bytes())?;
+    set_active(&slug)?;
     Ok(id)
 }
 
@@ -125,8 +194,8 @@ pub fn create(username: &str, pass: &str) -> Res<Identity> {
 pub struct Server { pub domain: String, pub key: String, pub name: String, pub user: String, /** The server's own name, and yours for it. */ pub own: String, pub custom: String }
 
 fn servers_path() -> PathBuf { config_dir().join("chriscord_servers.json") }
-fn servers_json() -> Vec<Json> { read_json(&servers_path()).map(|j| j.arr().to_vec()).unwrap_or_default() }
-fn save_servers(v: Vec<Json>) { if let Err(e) = util::write_atomic(&servers_path(), Json::Arr(v).pretty().as_bytes()) { crate::log!("saving the server list: {e}"); } }
+pub fn servers_json() -> Vec<Json> { read_json(&servers_path()).map(|j| j.arr().to_vec()).unwrap_or_default() }
+pub fn save_servers(v: Vec<Json>) { if let Err(e) = util::write_atomic(&servers_path(), Json::Arr(v).pretty().as_bytes()) { crate::log!("saving the server list: {e}"); } }
 
 pub fn servers() -> Vec<Server> {
     servers_json().iter().map(|j| {

@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 64 << 20;
 
-pub struct Http { pub base: String, pub token: String, /** Send the token the standard way (chriscord.app), not as a server's session. */ pub bearer: bool, conn: Option<(BufReader<Conn>, Instant)> }
+pub struct Http { pub base: String, pub token: String, /** Send the token the standard way (chriscord.app), not as a server's session. */ pub bearer: bool, /** More to say with each request (under "", a User-Agent of its own). */ pub extra: Vec<(&'static str, String)>, conn: Option<(BufReader<Conn>, Instant)> }
 
-pub struct Resp { pub status: u16, pub body: Vec<u8>, pub ctype: String }
+pub struct Resp { pub status: u16, pub body: Vec<u8>, pub ctype: String, pub headers: Vec<(String, String)> }
+impl Resp { pub fn header(&self, n: &str) -> &str { self.headers.iter().find(|h| h.0 == n).map_or("", |h| &h.1) } }
 
 impl Http {
-    pub fn new(base: &str, token: &str) -> Http { Http { base: super::normalise(base), token: token.into(), bearer: false, conn: None } }
+    pub fn new(base: &str, token: &str) -> Http { Http { base: super::normalise(base), token: token.into(), bearer: false, extra: vec![], conn: None } }
 
     pub fn raw(&mut self, method: &str, path: &str, body: Option<(&str, &[u8])>) -> Result<Resp, NetErr> {
         let a = Addr::parse(&self.base).ok_or(NetErr::new(Kind::Network, "that isn't a server address"))?;
@@ -29,8 +30,9 @@ impl Http {
 
     fn exchange(&mut self, mut c: BufReader<Conn>, a: &Addr, method: &str, path: &str, body: Option<(&str, &[u8])>) -> std::io::Result<Resp> {
         if path.contains(['\r', '\n', ' ']) { return Err(bad("bad path")); }
-        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: chriscord-rust/{}\r\n", a.host_header(), env!("CARGO_PKG_VERSION"));
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\n", a.host_header(), self.extra.iter().find(|e| e.0 == "").map_or(concat!("chriscord-rust/", env!("CARGO_PKG_VERSION")), |e| &e.1));
         if !self.token.is_empty() { req += &format!("{}{}\r\n", if self.bearer { "Authorization: Bearer " } else { "X-Session-Token: " }, self.token); }
+        for (k, v) in &self.extra { if !k.is_empty() && !v.contains(['\r', '\n']) { req += &format!("{k}: {v}\r\n"); } }
         if let Some((ct, b)) = body { req += &format!("Content-Type: {ct}\r\nContent-Length: {}\r\n", b.len()); }
         req += "\r\n";
         let mut out = req.into_bytes();
@@ -66,13 +68,13 @@ fn line(c: &mut BufReader<Conn>) -> std::io::Result<String> {
 }
 
 /// An answer's first part: everything before the body.
-pub struct Head { pub status: u16, pub len: Option<usize>, chunked: bool, close: bool, ctype: String }
+pub struct Head { pub status: u16, pub len: Option<usize>, chunked: bool, close: bool, ctype: String, headers: Vec<(String, String)> }
 
 pub fn head(c: &mut BufReader<Conn>) -> std::io::Result<Head> {
     loop {
         let first = line(c)?;
         let status = first.strip_prefix("HTTP/1.").and_then(|s| s.get(2..5)).and_then(|s| s.parse::<u16>().ok()).ok_or(bad("not an HTTP answer"))?;
-        let mut h = Head { status, len: None, chunked: false, close: first.starts_with("HTTP/1.0"), ctype: String::new() };
+        let mut h = Head { status, len: None, chunked: false, close: first.starts_with("HTTP/1.0"), ctype: String::new(), headers: vec![] };
         loop {
             let l = line(c)?;
             if l.is_empty() { break; }
@@ -85,6 +87,7 @@ pub fn head(c: &mut BufReader<Conn>) -> std::io::Result<Head> {
                 "content-type" => h.ctype = v.into(),
                 _ => {}
             }
+            h.headers.push((k.to_ascii_lowercase(), v.into()));
         }
         if status >= 200 { return Ok(h); }
     }
@@ -114,5 +117,5 @@ pub fn answer(c: &mut BufReader<Conn>, method: &str) -> std::io::Result<(Resp, b
         c.by_ref().take(MAX_BODY as u64).read_to_end(&mut b)?;
         h.close = true;
     }
-    Ok((Resp { status: h.status, body: b, ctype: h.ctype }, h.close))
+    Ok((Resp { status: h.status, body: b, ctype: h.ctype, headers: h.headers }, h.close))
 }

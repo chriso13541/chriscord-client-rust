@@ -86,9 +86,11 @@ def sig_msg(board, gen, p):
     f = lambda s: f"{len(s.encode())}:{s}"
     out = "chriscord-e2ee-v1/msg-sig\0" + "".join(map(f, [board, str(gen), p["u"], p["t"], str(len(p.get("a", [])))]))
     for a in p.get("a", []): out += "".join(map(f, [a["u"], a["n"], a["m"], str(a["z"]), a["k"], str(a.get("s", False)).lower(), str(a.get("x", False)).lower()]))
+    if l := p.get("l"): return (out + "7" + "".join(":" + f(l.get(k, "")) for k in "utdskvi")).encode()
     return (out + "0").encode()
-def seal_msg(who, board, gen, key, text, files=None, head=""):
+def seal_msg(who, board, gen, key, text, files=None, head="", link=None):
     p = {"u": who.name, "t": text}
+    if link: p["l"] = link
     if files: p["a"] = files
     if head: p["rh"] = head
     p["k"], p["s"] = who.id, who.sign(sig_msg(board, gen, p))
@@ -151,7 +153,7 @@ for b in TEXT + ["@presence"]: new_gen(b, [alice.id, bob.id] if b != "b3" else [
 
 def add_msg(who, board, text, at=None, files_=None, plain=None, **x):
     g = max(chan[board]); at = at or datetime.now(timezone.utc)
-    m = {"id": x.pop("id", str(uuid.uuid4())), "board_id": board, "username": who.name, "content": seal_msg(who, board, g, chan[board][g], text, files_, head()) if text or files_ else "",
+    m = {"id": x.pop("id", str(uuid.uuid4())), "board_id": board, "username": who.name, "content": seal_msg(who, board, g, chan[board][g], text, files_, head(), x.pop("link", None)) if text or files_ else "",
          "attachments": [{"url": f["u"], "name": "encrypted", "mime": "application/octet-stream"} for f in files_ or []], "edited": False, "created_at": iso(at), "pinned": False, "reactions": [], **x}
     msgs[board].append(m); return m
 def demo():
@@ -172,11 +174,30 @@ def demo():
     forged = seal_msg(bob, "b2", 1, chan["b2"][1], "I am alice").split(":", 3); p = json.loads(xopen(chan["b2"][1], b"chriscord-e2ee-v1/msg\0b2\x001", ub64(forged[3]))); p["u"] = "alice"
     add_msg(alice, "b2", "x"); msgs["b2"][-1]["content"] = "e2ee:1:1:" + b64(xseal(chan["b2"][1], b"chriscord-e2ee-v1/msg\0b2\x001", json.dumps(p).encode()))
     add_msg(alice, "b2", "The plan: engine first, then the window, then voice.")
+    # Further back than the 50 that load at once: something to search for and jump to.
+    old = now - timedelta(days=400); l = msgs["b1"]; msgs["b1"] = []
+    for i in range(1200): add_msg([alice, bob, erin][i // 4 % 3], "b1", f"Old message {i + 1}" + (" about the pelican project" if i % 100 == 37 else ""), old + timedelta(hours=i * 7))
+    msgs["b1"] += l
+    for i in (3, 400): msgs["b1"][i]["pinned"] = True
+    p = make_png(1600, 900); key, blob = seal_file(p); files["big.e2ee"] = blob
+    say(bob, "A spoiler, and a sticker after it:", .8, files_=[{"u": "/api/files/big.e2ee", "n": "ending.png", "m": "image/png", "z": len(p), "k": b64(key), "w": 1600, "h": 900, "s": True}])
+    say(bob, f"<s:Wave:{STICKERS[0][0]}>", .7)
+    say(alice, "Worth a read: https://example.com/post", .6, link={"u": "https://example.com/post", "t": "Why old laptops are still good", "d": "A keyboard that lasts, a screen you can fix, and a chat client that doesn't need a graphics card.", "s": "Example Blog"})
+    say(alice, f"@chris have a look at https://localhost:{args.port}/channels/b1/{msgs['b1'][5]['id']} when you can", .5)
 def make_png(w=320, h=180):
     import zlib
     raw = b"".join(b"\0" + bytes(c for x in range(w) for c in (x * 255 // w, 90, y * 255 // h)) for y in range(h))
     ch = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
     return b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">2I5B", w, h, 8, 2, 0, 0, 0)) + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b"")
+STICKERS = [("33333333-2222-4333-8444-555555555555", "Wave"), ("44444444-2222-4333-8444-555555555555", "Sunset")]
+PANEL = {"title": "Music", "icon": "music_note", "blocks": [
+    {"type": "title", "text": "Trackpoint Blues", "sub": "The Kernel Panics · asked for by alice", "link": "https://example.com"}, {"type": "progress", "elapsed_ms": 61000, "duration_ms": 213000, "running": True},
+    {"type": "buttons", "buttons": [{"action": "loop", "icon": "repeat", "label": "Loop", "style": "on"}, {"action": "pause", "icon": "pause", "label": "Pause", "style": "primary"}, {"action": "skip", "icon": "skip_next", "label": "Skip"}, {"action": "stop", "icon": "stop", "label": "Stop", "style": "danger"}]},
+    {"type": "input", "action": "add", "placeholder": "A song or a link", "button": "Add"}, {"type": "list", "title": "Up next", "items": [{"title": f"Song {i + 1}", "sub": "3:20 · bob", "actions": [{"action": "drop", "value": str(i), "icon": "close"}]} for i in range(14)]}, {"type": "text", "text": "Playing in Lounge", "style": "muted"}]}
+PLUGINS = [{"id": "music", "name": "Music", "username": "", "description": "Plays music in voice channels", "connected": True, "panel": {"title": "Music", "icon": "music_note"}, "panels": [{"board_id": "", "panel": PANEL}], "commands": [
+    {"name": "play", "description": "Plays a song, or puts it in the queue", "args": [{"name": "song", "type": "text", "required": True, "description": "its name, or a link"}]}, {"name": "volume", "description": "How loud it plays", "args": [{"name": "level", "type": "number", "required": True, "description": "0 to 200"}]},
+    {"name": "loop", "description": "Plays it again", "args": [{"name": "mode", "type": "choice", "choices": ["off", "track", "queue"], "required": True}]}, {"name": "skip", "description": "On to the next one", "args": []}]},
+    {"id": "dice", "name": "Dice", "username": "", "description": "Rolls dice", "connected": True, "panel": None, "panels": [], "commands": [{"name": "roll", "description": "Rolls some dice", "args": [{"name": "dice", "type": "text", "required": False, "description": "like 2d6"}]}]}]
 demo()
 
 def member(i): return {"username": next((u for u, k in users.items() if k == i), ""), "public_key": i, **{k: None for k in ("enc_key", "sig", "pq_key", "pq_sig")}, **keys.get(i, {})}
@@ -252,6 +273,11 @@ class Sock:
             profiles[self.user] = {"bio": m["bio"], "tint": m["tint"], "nickname": m["nickname"], "at": m["profile_updated_at"]}; banners.pop(self.user, None)
             if m["banner_data"]: banners[self.user] = ub64(m["banner_data"])
             print(f"card of {self.user}: {m['nickname']!r} {m['bio']!r} {m['tint']!r} banner={len(m['banner_data'])}", flush=True); broadcast({"type": "profile_updated", "username": self.user}); broadcast(users_msg())
+        elif t == "plugin_command":
+            print("plugin command", json.dumps(m, sort_keys=True), flush=True)
+            self.send(json.dumps({"type": "plugin_reply", "plugin": m["plugin"], "board_id": m.get("board_id", ""), "content": "You rolled a 4" if m["plugin"] == "dice" else f"Ran {m['command']} with {json.dumps(m.get('data', {}))}", "error": False}))
+        elif t == "plugin_action":
+            print("plugin action", json.dumps(m, sort_keys=True), flush=True); self.send(json.dumps({"type": "plugin_reply", "plugin": m["plugin"], "board_id": "", "content": f"{m['action']}: done", "error": False}))
         elif t.startswith("voice_"): print("voice order", json.dumps(m, sort_keys=True), flush=True)
         elif t == "typing": broadcast({"type": "typing", "username": self.user, "typing": m["typing"]})
         elif t == "message":
@@ -280,7 +306,7 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n)) if n else None
         if p == ["ws"]: return self.ws(q)
         with L:
-            if p == ["api", "info"]: return self.out({"name": "Dev Server", "requires_key": False, "description": "", "owner": "alice", "pq_sigs": True, "require_join_v2": False, "max_upload_mb": args.max_mb, "theme": {"base": "#16261d", "accent": "#e0703a", "blur": 20, "dim": 45, "bg_updated_at": 1700000000} if args.theme else None})
+            if p == ["api", "info"]: return self.out({"name": "Dev Server", "requires_key": False, "icon_updated_at": 1700000000, "description": "", "owner": "alice", "pq_sigs": True, "require_join_v2": False, "max_upload_mb": args.max_mb, "theme": {"base": "#16261d", "accent": "#e0703a", "blur": 20, "dim": 45, "bg_updated_at": 1700000000} if args.theme else None})
             if p == ["api", "bots", "revoke"]:
                 Ed25519PublicKey.from_public_bytes(bytes.fromhex(body["maker_key"])).verify(bytes.fromhex(body["sig"]), BOTMSG("revoke", body["bot_key"], body["maker_key"], str(body["at"]))); print(f"verified the end of bot {body['bot_key'][:8]}", flush=True); return self.out({"ok": True, "here": True})
             if p == ["api", "server", "theme", "background"]: return self.out(0, raw=make_png(960, 540), ct="image/png")
@@ -343,6 +369,19 @@ class H(BaseHTTPRequestHandler):
                 got = {x["recipient"]: {"sender": mid, "box": x["box"], "pq": x["pq"]} for x in body["boxes"]}; assert set(got) == set(i for i in allowed(b) if i in keys), "wrong recipients"
                 ks = {open_box(locals_[i], mid, keys[mid], b, g, x) for i, x in got.items() if i in locals_}; assert len(ks) == 1
                 boxes[(b, g)] = got; chan[b][g] = ks.pop(); rotate.discard(b); print(f"verified new key (generation {g}) for {b} by {me}, {len(got)} boxes", flush=True); broadcast({"type": "e2ee_changed"}); return self.out({})
+            if p[:2] == ["api", "search"]:
+                can = [b for b in TEXT if b != "b3" or me == "alice"]; g = lambda k: q.get(k, [""])[0]; every = sorted((m for b in can for m in msgs[b]), key=lambda m: m["created_at"], reverse=True)
+                if p[2] == "authors": last = {}; [last.setdefault(m["username"], m["created_at"]) for m in every]; return self.out({"authors": [{"username": u, "messages": 1, "last_at": t, "imported": False} for u, t in last.items()]})
+                every = [m for m in every if (not g("from") or m["username"].lower() == g("from").lower()) and (not g("in") or m["board_id"] == g("in")) and (not g("has") or g("has") == "link" or m["attachments"]) and (not g("after") or m["created_at"] >= g("after")) and (not g("before") or m["created_at"] < g("before"))]
+                at = int(g("cursor") or 0); n = int(g("limit")); part = every[at:at + n]; time.sleep(.15 if at else 0); r = {"messages": part, "next": str(at + n) if at + n < len(every) else None}
+                if g("count"): r["total"] = len(every)
+                return self.out(r)
+            if p == ["api", "stickers"]: return self.out([{"id": i, "name": n, "animated": False, "hidden": False, "created_by": "alice"} for i, n in STICKERS])
+            if p[1] == "stickers": return self.out(0, raw=make_png(320, 320 if p[2][0] == "3" else 200), ct="image/png")
+            if p == ["api", "plugins"]: return self.out({"plugins": PLUGINS})
+            if p == ["api", "server", "icon"]: return self.out(0, raw=make_png(128, 128), ct="image/png")
+            if p[1] == "boards" and p[3] == "pins": return self.out([m for m in reversed(msgs[p[2]]) if m["pinned"]])
+            if p[1] == "boards" and p[3] == "messages" and len(p) > 4: l = msgs[p[2]]; i = next(i for i, m in enumerate(l) if m["id"] == p[5]); return self.out(l[max(0, i - 25):i + 26])
             if p[1] == "boards" and p[3] == "messages": l = msgs[p[2]]; i = next(i for i, m in enumerate(l) if m["id"] == q["before"][0]); return self.out(l[max(0, i - 50):i])
             if p[1] == "messages":
                 b, m = next((b, m) for b, l in msgs.items() for m in l if m["id"] == p[2])
@@ -391,24 +430,52 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 P = "chriscord-cloud-v1"; NET = {"acct": None, "nonces": set(), "fail": False}
 def wrapped(key, acct, i, kind): n = os.urandom(12); return (n + AESGCM(key).encrypt(n, acct, f"{P}/wrap\0{kind}\0{i}".encode())).hex()
 def stretch(kdf, pw): m = Argon2id(salt=bytes.fromhex(kdf["salt"]), length=32, iterations=kdf["time"], lanes=kdf["threads"], memory_cost=kdf["mem_kib"]).derive(pw.encode()); return hkdf(m, f"{P}/auth".encode()).hex(), hkdf(m, f"{P}/wrap".encode())
+LOOSE = bool(os.environ.get("DEV_LOOSE_PQ"))  # tools/gocheck/cloud: its ML-DSA is a stand-in that can't sign
+WAIT = {}  # sign-ins waiting for the email: id → [times asked, device]
 class C(H):
     def do(self):
-        n = int(self.headers.get("Content-Length") or 0); body = json.loads(self.rfile.read(n)) if n else {}; p = self.path.removeprefix("/api/v1"); a = NET["acct"]
+        n = int(self.headers.get("Content-Length") or 0); raw = self.rfile.read(n) if n else b""; p = self.path.removeprefix("/api/v1"); a = NET["acct"]; body = {} if p == "/vault" or not raw else json.loads(raw)
         def signed(action, *f):
             NET["nonces"].remove(body["nonce"]); m = "\0".join([f"{P}/{action}", body["nonce"], *f]).encode(); Ed25519PublicKey.from_public_bytes(bytes.fromhex(a["key"])).verify(bytes.fromhex(body["signature"]), m)
-            MLDSA65PublicKey.from_public_bytes(a["pq"]).verify(ub64(body["pq_signature"]), m, CTX); print(f"verified account request {action}", flush=True)
+            if not LOOSE: MLDSA65PublicKey.from_public_bytes(a["pq"]).verify(ub64(body["pq_signature"]), m, CTX)
+            print(f"verified account request {action}", flush=True)
         with L:
             if p == "/test/make":   # the test makes the account: {seed, username, email, password}
                 i = Person(body["username"], bytes.fromhex(body["seed"])); kdf = {"alg": "argon2id", "salt": os.urandom(16).hex(), "time": 1, "mem_kib": 19456, "threads": 1}; auth, w = stretch(kdf, body["password"]); k = os.urandom(32)
                 NET["acct"] = {"key": i.id, "pq": i.dpub, "acct": k, "kdf": kdf, "auth": auth, "username": body["username"], "email": body["email"], "ok": False, "devs": [{"id": 1, "name": "thinkpad (Linux)", "added_at": int(time.time()) - 900000, "last_seen": int(time.time()) - 90000}, {"id": 2, "name": "GAMING-PC (Windows)", "added_at": int(time.time()) - 400000, "last_seen": int(time.time()) - 60}], "idw": wrapped(hkdf(i.seed, f"{P}/identity-wrap".encode()), k, i.id, "identity")}
                 return self.out({})
+            if p == "/challenge": x = os.urandom(32).hex(); NET["nonces"].add(x); return self.out({"nonce": x})
+            if p == "/register":
+                b = body; a = {"key": b["public_key"], "pq": ub64(b["pq_key"]), "acct": b"", "kdf": b["kdf"], "auth": b["auth_key"], "username": b["username"], "email": b["email"], "ok": True, "devs": [{"id": 1, "name": b["device_name"], "added_at": int(time.time()), "last_seen": int(time.time()), "dev": b["device"]}],
+                     "idw": b["wrapped_identity"], "pww": b["wrapped_password"], "ra": b["recovery_auth"], "rw": b["wrapped_recovery"], "vault": None, "v": 0}; k = b["kdf"]
+                signed("register", b["username"], b["email"], a["key"], f"argon2id:{k['salt']}:{k['time']}:{k['mem_kib']}:{k['threads']}", a["auth"], a["ra"], a["pww"], a["rw"], a["idw"])
+                Ed25519PublicKey.from_public_bytes(bytes.fromhex(a["key"])).verify(bytes.fromhex(b["claim_signature"]), f"{P}/claim\0{b['nonce']}\0{a['key']}\0{a['username']}".encode())
+                a["claims"] = [{"event": "register", "username": a["username"], "nonce": b["nonce"], "signature": b["claim_signature"]}]; NET["acct"] = a; print(f"made the account {a['username']} online", flush=True)
+                return self.out({"token": "tok", "account": {"username": a["username"], "public_key": a["key"], "email": a["email"], "email_verified": False, "verify_by": 0}})
             if not a: return self.out({"error": "No such account"}, 404)
             show = {"username": a["username"], "email": a["email"], "email_verified": a["ok"], "verify_by": int(time.time()) + 500000}
-            if p == "/challenge": x = os.urandom(32).hex(); NET["nonces"].add(x); return self.out({"nonce": x})
+            show["public_key"] = a["key"]
+            if p == "/login" or p == "/login/recovery":
+                right = body["username"].lower() in (a["username"].lower(), a["email"].lower()) and (body["auth_key"] == a["auth"] if p == "/login" else body["recovery_auth"] == a["ra"])
+                if not right: return self.out({"error": "That username and password don't match" if p == "/login" else "That recovery key isn't right"}, 403)
+                if p == "/login" and not any(d.get("dev") == body["device"] for d in a["devs"]): i = os.urandom(8).hex(); WAIT[i] = [0, body["device"], body["device_name"]]; print("sent the email", flush=True); return self.out({"approval": i, "email": "n…@example.com", "expires_in": 900})
+                return self.out({"token": "tok", "account": show, "wrapped_key": a["pww"] if p == "/login" else a["rw"]})
+            if p == "/login/approval":
+                w = WAIT[body["approval"]]; assert w[1] == body["device"]; w[0] += 1
+                if w[0] < 2: return self.out({})
+                a["devs"].append({"id": len(a["devs"]) + 1, "name": w[2], "added_at": int(time.time()), "last_seen": int(time.time()), "dev": w[1]}); return self.out({"token": "tok", "account": show, "wrapped_key": a["pww"]})
+            if p == "/logout": return self.out({})
+            if p == "/directory/lookup": return self.out({"entries": {k: {"public_key": a["key"], "username": a["username"], "history": a["claims"], "pq_key": b64(a["pq"])} for k in body["keys"] if k == a["key"] and "claims" in a}})
             if p == "/login/key": signed("login", a["key"]); assert len(body["device"]) == 64 and body["device_name"]; return self.out({"token": "tok", "account": show, "wrapped_key": a["idw"]})
             if p == "/prelogin": return self.out({"kdf": a["kdf"]})
             if p != "/test/open" and self.headers.get("Authorization") != "Bearer tok": return self.out({"error": "Not signed in"}, 401)
             bad = lambda k: body[k] != a["auth"]
+            if p == "/vault" and self.command == "GET":
+                v = a.get("vault"); self.send_response(200 if v else 204); self.send_header("X-Vault-Version", str(a.get("v", 0))); self.send_header("Content-Length", str(len(v or b""))); self.end_headers(); self.wfile.write(v or b""); return
+            if p == "/vault":
+                if int(self.headers["X-Vault-Base"]) != a.get("v", 0): return self.out({"version": a["v"]}, 409)
+                a["vault"], a["v"] = raw, a.get("v", 0) + 1; print(f"vault version {a['v']}: {len(raw)} bytes", flush=True); return self.out({"version": a["v"]})
+            if p == "/account/pq-key": signed("pqkey", a["key"], body["pq_key"]); a["pq"] = ub64(body["pq_key"]); return self.out({})
             if p == "/account": return self.out(show)
             if p == "/account/devices": return self.out({"devices": a["devs"]})
             if p == "/account/devices/remove": a["devs"] = [d for d in a["devs"] if d["id"] != body["id"]]; return self.out({})
@@ -420,7 +487,7 @@ class C(H):
             if p == "/account/email": signed("email", a["key"], body["email"]); a["email"] = body["email"]; return self.out({})
             if p == "/account/password":
                 k = body["kdf"]; signed("password", a["key"], f"argon2id:{k['salt']}:{k['time']}:{k['mem_kib']}:{k['threads']}", body["auth_key"], body["wrapped_password"])
-                if bad("old_auth_key"): return self.out({"error": "That password isn't right"}, 403)
+                if body.get("recovery_auth", "") != a.get("ra", "-") and bad("old_auth_key"): return self.out({"error": "That password isn't right"}, 403)
                 a["kdf"], a["auth"], a["pww"] = k, body["auth_key"], body["wrapped_password"]; return self.out({})
             if p == "/test/open":   # does a fresh computer get the account's key with this password / recovery key?
                 w = bytes.fromhex(a["pww"]); ok = AESGCM(stretch(a["kdf"], body["password"])[1]).decrypt(w[:12], w[12:], f"{P}/wrap\0password\0{a['key']}".encode()) == a["acct"]
@@ -435,7 +502,7 @@ class C(H):
                 if bad("auth_key"): return self.out({"error": "That password isn't right"}, 403)
                 NET["acct"] = None; return self.out({})
         self.out({"error": "Not found"}, 404)
-    do_GET = do_POST = do
+    do_GET = do_POST = do_PUT = do
 if args.cloud: threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", args.cloud), C).serve_forever, daemon=True).start()
 
 cert, keyf = os.path.join(args.dir, "cert.pem"), os.path.join(args.dir, "key.pem")

@@ -2,55 +2,50 @@
 
 ## Works
 
-- Accounts: unlock existing ones, create new ones (same files), switch between them
-- Servers: add, connect, remove, the server rail, reconnecting by itself
+- Accounts: create, unlock, switch, import from an account key; signing in with a chriscord.app
+  account (with the email step on a new computer) or its recovery key; putting an account online;
+  syncing profile, appearance and servers; "Keep me signed in", shared with the Go client
+- Servers: add by address or invite link (signed invites too), connect, remove, the server rail
+  with icons, reconnecting by itself
 - TLS with the same certificate pinning, join v2, never falling back to plain HTTP
 - The signed member list: checked in full, with the same refusals and warnings
 - Encrypted text: reading, sending, new keys when someone loses access, sharing keys with
   newcomers, message signatures (forged and unsigned ones are marked)
-- Messages: history and scrolling back, replies, editing, deleting, copying, links, mentions,
-  adding to or taking back reactions that are there, imported history, system lines
-- Pictures in chat (decrypted here), saving files, profile pictures (kept on disk)
-- Sending files: the + button, drag and drop, pasting pictures and copied files; several at
-  once, with progress, spoilers, retrying and the server's size limit. Sent while they're still
-  uploading, messages wait their turn. Encrypted here, sizes padded, names only in the message
-- The emoji picker, for messages and reactions, with search and recents, and a server's own
-  emoji everywhere (animated ones show their first frame)
-- Members: online, away, invisible, games and custom status text, nicknames
-- Unread channels and mention counts, typing, who's in each voice channel
-- Right-click menus: messages, pictures, files, links, members, people in voice channels,
-  channels and categories, servers, the picker's server emoji, and every text box (with
-  spelling suggestions); the … button on messages
-- What they lead to: pinning, nicknames, kicking and banning, making, editing and deleting
-  channels and categories, server mute, deafen and moving people, renaming and deleting emoji,
-  several files as one .zip, reading a text file here, auto-join
-- Profile cards; your own picture, banner, bio, colour and nickname, sent to servers that ask
+- Messages: history and scrolling back, replies, editing, deleting, picking out and copying text,
+  links, links to messages, reactions, stickers, link previews (made here, carried encrypted),
+  imported history, system lines, plugins' notices
+- While typing: @members, `:emoji`, and plugins' commands (`/music play …`) coloured and
+  checked as you go, with what each argument is for; mentions lit up
+- Plugins: their buttons, panels and answers, pinning and blocking; encrypted connections to them
+- Search, with from:, has:, in:, date:, before: and after:, suggestions, and jumping to what's
+  found; pinned messages; reading an old part of a channel and back to the present
+- Pictures: sharp at any size, animated, spoilers, linked pictures, and a viewer with zooming,
+  dragging, saving and copying. Saving files, with the downloads list
+- Sending files: the + button, drag and drop, pasting; several at once, with progress, spoilers,
+  retrying and the server's size limit. Encrypted here, names only in the message
+- The emoji picker with search and recents, a server's own emoji, the sticker picker
+- Members: online, away, invisible, games, custom statuses (and setting yours), nicknames
+- Profile cards: banner, colour, bio with links, what they're doing, their key and what
+  chriscord.app says about it, imported people, your status and server nickname
+- Unread channels and mention counts, a mention sound and its mute per server, typing, who's in
+  each voice channel
+- Right-click menus, and what they lead to: pinning, nicknames, kicking and banning, channels and
+  categories, server mute, deafen and moving people, emoji, several files as one .zip, auto-join
 - Settings, all eleven pages. Themes, background pictures and servers' own themes; spell
-  checking; bots; converting videos before sending; "Playing …"; downloads; starting at sign-in
-- A sound when you're mentioned
-- Zoom (Ctrl + − 0), its own title bar, HiDPI
+  checking; bots; converting videos before sending; "Playing …"; starting at sign-in
+- Zoom (Ctrl + − 0), smooth scrolling, its own title bar, HiDPI
 
 ## Not yet
 
-Buttons for these are there, so the layout matches, and say so when clicked.
-
-- **Voice, camera and screen sharing.** Their settings are there and saved, and say they're
-  waiting for this. So do the volume and mute in the menu for people in voice. With calls come
-  the menus for call tiles, the screen share and noise buttons, and a call's encryption
-- Stickers, and `:name` suggestions while typing (a full `:name:` of a server's own does work)
-- Search, the list of pinned messages, the downloads list, notification settings
-
-And with no button yet:
-
-- "Keep me signed in", importing and exporting an account
-- Putting an account online at chriscord.app, and syncing it. (Changing one that's online is in:
-  username, email, password, recovery key, computers, deleting.) The Go client syncs what's
-  changed here the next time it runs
-- The windows for managing a server's emoji and stickers
-- Invite links, accepting a member list that was started over, approving changes to one
-- Plugins and bots' panels, roles' colours and groups, server icons and banners, server settings
-- Link previews, video and audio in chat, selecting part of a message's text
-- Setting a custom status (one set in the Go client is kept)
+- **Voice, camera and screen sharing.** Their settings are there and saved
+- Video and audio playing in chat (they're files to save for now)
+- Making invite links, accepting a member list that was started over, approving changes to one
+- Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
+- Exporting an account, a picture when making one
+- Searching the Go client's copy of the history: this client asks the server each time
+- Picking out text across several messages
+- Online accounts: changes from other computers come every five minutes rather than at once, and
+  the directory's public log isn't checked (the names and keys in it are)
 - The plugin clock warning, the updater, the tray
 
 For those, use the Go client; it's the same account and the same folder.
@@ -61,24 +56,35 @@ For those, use the Go client; it's the same account and the same folder.
    does; the call's key exchange is in e2ee.go and e2ee_frame.go.
 2. Screen sharing and camera. Video wants the graphics card where there is one: `wgpu` for the
    video tiles alone, with the CPU as the fallback.
-3. Keep me signed in, search, notifications.
-4. Windows and Mac: `src/ui/x11.rs` is the only file that knows about X11. A window made with
-   `winit` and filled through `softbuffer` can take its place on every system, without needing
-   a graphics card; Cairo and Pango's builds for each draw the same pixels; `net/ws.rs` (poll) and
-   `util.rs` (file permissions, local time) need small Windows versions too.
+3. Invites and the member list's approvals, so a server can be run from here.
 
-## Why not GPUI-CE or WGPUI
+## Why it draws by itself, and not with GPUI
 
-Looked at in December 2026. WGPUI (a fork of GPUI-CE, itself a fork of Zed's GPUI) draws
-everything with wgpu in a winit window, so one program runs everywhere, but every window then
-needs a working graphics driver and the memory that goes with it. Its own hello-world (0.3.5,
-one coloured square) here, with a software driver: it stopped at start-up on X11 with OpenGL
-until patched (it makes its wgpu instance without the X display; 0.4.1 still does), then used
-241 MB. This client uses about 50. A real card would take some of that into its own memory;
-integrated graphics, which is what older machines have, share the computer's.
+Looked at again in December 2026. GPUI sends everything through the graphics card. On Linux
+that's wgpu since February 2026 ([zed #46758](https://github.com/zed-industries/zed/pull/46758)), and
+[Zed's own page](https://zed.dev/docs/linux) says it needs a GPU that Vulkan works with. Older
+computers are the ones where that's missing or half there; then a software driver draws
+instead. Measured here on a computer without a graphics card (two cores, 1280×800, gpui 0.3.0
+from crates.io, Mesa's software driver), each number being that program's own use:
+
+|                                    | gpui, 30 lines of text | this client, in a chat |
+|------------------------------------|------------------------|------------------------|
+| memory of its own                  | about 125 MB           | 28–60 MB, by how many pictures are open |
+| processor time for each frame      | 13 ms                  | under 4 ms, scrolling  |
+
+With a good card gpui would win on frames, but a chat window only has to keep up with the
+screen. There's work on drawing GPUI with the CPU
+([zed #63936](https://github.com/zed-industries/zed/pull/63936)); it was an unmerged pull request, X11
+only, when this was written. If that lands it's worth another look.
+
+So: `winit` makes the window and `softbuffer` puts the pixels in it, on every system. Between
+them `gfx.rs` draws shapes (zeno), text (cosmic-text, with Inter and OpenMoji built in) and
+pictures (resized once with Lanczos, then copied pixel for pixel). Nothing's drawn unless
+something changed. The Windows build's window, run under Wine, matches the Linux one exactly
+but for the clock times, which are in each one's own time zone.
 
 ## Keeping it looking the same
 
 Sizes and colours were measured in the Go client's page: `frontend/index.html` opened in
 Chrome with a stand-in for `window.go`, then each element's box and style read off. Text is
-set by the same fonts at the same sizes, so lines wrap at the same words.
+set by the same font at the same sizes, so lines wrap at the same words.

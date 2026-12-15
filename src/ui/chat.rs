@@ -4,8 +4,9 @@ use super::*;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// A message's text on screen, for finding the link under the mouse.
-pub struct Links { at: Rect, l: Rc<Layout>, text: String, links: Vec<(Range<usize>, String)> }
+/// A text on screen, for finding what's under the mouse in it, and for
+/// picking out words (`id` is the message it's from, or "").
+pub struct Links { pub id: String, pub at: Rect, pub l: Rc<Layout>, pub text: String, pub spots: extra::Spots }
 
 const RAIL: f64 = 56.0;
 const SIDE: f64 = 330.0;
@@ -82,10 +83,13 @@ fn same_day(a: i64, b: i64) -> bool { let (a, b) = (util::local(a), util::local(
 
 impl App {
     pub fn pings(&self, m: &Msg) -> bool { !mentions(&m.text, &self.me).is_empty() || !mentions(&m.text, "everyone").is_empty() || m.reply.as_ref().is_some_and(|r| r.user == self.me) }
-    pub fn link_at(&self, p: (f64, f64)) -> Option<String> {
+    pub fn spots(&mut self, id: String, at: Rect, l: Rc<Layout>, text: &str, spots: extra::Spots) { let seen = at.meet(&self.g.clip()); if seen.h > 0.0 && seen.w > 0.0 { self.links.push(Links { id, at, l, text: text.into(), spots }); } }
+    /// What a click on the words under a point does.
+    pub fn link_at(&self, p: (f64, f64)) -> Option<Act> {
+        if self.menu.is_some() { return None; }
         let x = self.links.iter().find(|x| x.at.has(p))?;
         let (i, on) = x.l.index(p.0 - x.at.x, p.1 - x.at.y, &x.text);
-        x.links.iter().find(|l| on && l.0.contains(&i)).map(|l| l.1.clone())
+        x.spots.iter().find(|l| on && l.0.contains(&i)).map(|l| l.1.clone())
     }
 
     pub fn chat(&mut self, a: Rect) {
@@ -94,9 +98,10 @@ impl App {
         let side = SIDE.min((a.w * 0.3).floor());
         self.sidebar(r(a.x + RAIL, a.y, side, a.h));
         let main = r(a.x + RAIL + side, a.y, a.w - RAIL - side, a.h);
-        if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.g.rect(r(main.x, main.y, main.w - if self.members && main.w > 560.0 { MEMBERS } else { 0.0 }, main.h), c); if self.members && main.w > 560.0 { self.g.rect(r(main.right() - MEMBERS, main.y, MEMBERS, 48.0), c); } }
+        let found = self.x.res.mode != results::Mode::None;
+        let mw = if found { results::WIDE.min(main.w * 0.6) } else if self.members && main.w > 560.0 { MEMBERS } else { 0.0 };
+        if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.g.rect(r(main.x, main.y, main.w - mw, main.h), c); if mw > 0.0 { self.g.rect(r(main.right() - mw, main.y, mw, 48.0), c); } }
         self.header(r(main.x, main.y, main.w, 48.0));
-        let mw = if self.members && main.w > 560.0 { MEMBERS } else { 0.0 };
         let mut y = main.y + 48.0;
         if self.offline { y += self.strip(r(main.x, y, main.w - mw, 30.0), "Connection lost — reconnecting…", YELLOW); }
         if !self.warning.is_empty() { let w = self.warning.clone(); y += self.strip(r(main.x, y, main.w - mw, 30.0), &w, RED); }
@@ -104,7 +109,9 @@ impl App {
         let input = self.composer(col);
         self.messages(r(col.x, col.y, col.w, col.h - input));
         if self.dropping && !self.board.is_empty() { self.paint_drop(col.grow(-2.0)); }
-        if mw > 0.0 { self.member_list(r(main.right() - mw, main.y + 48.0, mw, main.h - 48.0)); }
+        if mw > 0.0 { let b = r(main.right() - mw, main.y + 48.0, mw, main.h - 48.0); if found { self.results_panel(b) } else { self.member_list(b) } }
+        self.paint_suggest(self.x.box_rect);
+        self.paint_offers(main);
     }
 
     fn strip(&mut self, a: Rect, t: &str, c: Col) -> f64 {
@@ -124,7 +131,7 @@ impl App {
             let (on, hot) = (s.domain == self.domain, self.hot(b));
             let h = if on { 32.0 } else if hot { 16.0 } else { 0.0 };
             if h > 0.0 { self.g.corners(r(a.x, b.mid().1 - h / 2.0, 4.0, h), [0.0, 4.0, 4.0, 0.0], strong()); }
-            self.server_icon(&s.name, b, if on || hot { 12.0 } else { 20.0 }, 16.0);
+            self.server_icon(&s.domain, &s.name, b, if on || hot { 12.0 } else { 20.0 }, 16.0);
             if self.joining == s.domain { self.g.round(b, 12.0, 0x0e1117aa); }
             self.hit(b, Act::Join(i), Cursor::Hand, "");
             y += 48.0;
@@ -214,8 +221,9 @@ impl App {
         self.presence(s, dx, dy, 5.0, back);
         let name = self.display(&me);
         self.g.text(&name, dock.x + 52.0, dock.y + 12.0, st(15.04, 600).max(p.w - 50.0), strong());
-        self.g.text(match s { "online" => "Online", "idle" => "Away", "invisible" => "Invisible", _ => "Offline" }, dock.x + 52.0, dock.y + 31.0, st(11.84, 400), muted());
-        self.hit(p, Act::Status, Cursor::Hand, "Set your status");
+        let said = self.own_status().map(|(e, t)| format!("{} {t}", if e.starts_with("c:") { "" } else { &e }).trim().to_string()).filter(|t| !t.is_empty() && s != "offline");
+        self.g.text(said.as_deref().unwrap_or(match s { "online" => "Online", "idle" => "Away", "invisible" => "Invisible", _ => "Offline" }), dock.x + 52.0, dock.y + 31.0, st(11.84, 400).max(p.w - 50.0), muted());
+        self.hit(p, Act::Status, Cursor::Hand, "Your profile and status");
         for (i, (ic, what)) in [("settings", "Settings"), ("headphones", "Voice"), ("mic", "Voice")].into_iter().enumerate() { self.tool(ic, r(dock.right() - 77.0 - 32.0 * i as f64, dock.y + 14.5, 28.0, 28.0), 20.0, muted(), if i == 0 { Act::Settings("profile") } else { Act::Soon(what) }, if i == 0 { "Settings" } else { "" }); }
         self.g.icon("verified_user", dock.right() - 41.0, dock.y + 21.0, 15.0, if self.warning.is_empty() { GREEN } else { RED });
         self.g.circle(dock.right() - 17.0, dock.y + 28.5, 4.0, if self.offline { RED } else { GREEN });
@@ -225,28 +233,31 @@ impl App {
         self.g.rect(r(a.x, a.bottom() - 1.0, a.w, 1.0), line());
         let name = self.board_name();
         let cy = a.y + 24.0;
+        if a.w < 420.0 { let w = self.g.textc("# ", a.x + 16.0, cy, st(16.0, 400), muted()); self.g.textc(&name, a.x + 16.0 + w, cy, st(16.0, 700).max(a.w - 40.0), strong()); return; }
+        // From the right: search, members, downloads, pins, the bell, plugins.
+        let mut x = self.search_box(a.right() - 16.0, cy, a.w - 130.0) - 8.0;
+        let room = |x: f64| x - a.x > 190.0;
+        if room(x) {
+            let c = if self.members && self.x.res.mode == results::Mode::None { accent() } else { muted() };
+            let l = self.g.layout("Members", st(13.6, 600), &[]);
+            let b = r(x - l.w - 38.0, a.y + 9.5, l.w + 38.0, 28.0);
+            if self.hot(b) { self.g.round(b, 4.0, bg3()); }
+            self.g.icon("group", b.x + 8.0, cy - 9.0, 18.0, c);
+            self.g.draw(&l, b.x + 30.0, cy - l.h / 2.0, c);
+            self.hit(b, Act::Members, Cursor::Hand, "");
+            x = b.x - 40.0;
+        }
+        if room(x) { self.downloads_button(r(x, a.y + 9.5, 32.0, 28.0)); x -= 36.0; }
+        if room(x) { let on = self.x.res.mode == results::Mode::Pins; self.tool("keep", r(x, a.y + 9.5, 32.0, 28.0), 20.0, if on { accent() } else { muted() }, Act::Do("pins", String::new()), "Pinned messages"); x -= 36.0; }
+        if room(x) { let off = self.hushed(); self.tool(if off { "notifications_off" } else { "notifications" }, r(x, a.y + 9.5, 32.0, 28.0), 20.0, if off { RED } else { muted() }, Act::Do("hush-mentions", String::new()), if off { "@mention sounds are muted on this server — click to unmute" } else { "Mute @mention sounds on this server" }); x -= 4.0; }
+        if room(x - 40.0) { x = self.plugin_bar(x, cy); }
         let w = self.g.textc("# ", a.x + 16.0, cy, st(16.0, 400), muted());
-        self.g.textc(&name, a.x + 16.0 + w, cy, st(16.0, 700).max(a.w - if a.w < 420.0 { 40.0 } else if a.w < 640.0 { 360.0 } else { 480.0 }), strong());
-        if a.w < 420.0 { return; }
-        let s = r(a.right() - 196.0, a.y + 9.0, 180.0, 30.0);
-        self.g.round(s, 6.0, bg2());
-        self.g.border(s, 6.0, 1.0, line());
-        let t = format!("Search {}", self.name);
-        self.g.textc(&t, s.x + 11.0, cy, st(13.6, 400).max(136.0), muted());
-        self.g.icon("search", s.right() - 26.0, s.y + 7.0, 16.0, muted());
-        self.hit(s, Act::Soon("Search"), Cursor::Hand, "");
-        let c = if self.members { accent() } else { muted() };
-        let l = self.g.layout("Members", st(13.6, 600), &[]);
-        let b = r(s.x - 24.0 - l.w - 22.0, a.y + 9.5, l.w + 38.0, 28.0);
-        if self.hot(b) { self.g.round(b, 4.0, bg3()); }
-        self.g.icon("group", b.x + 8.0, cy - 9.0, 18.0, c);
-        self.g.draw(&l, b.x + 30.0, cy - l.h / 2.0, c);
-        self.hit(b, Act::Members, Cursor::Hand, "");
-        if a.w < 640.0 { return; }
-        for (i, (ic, what)) in [("download", "The downloads list"), ("keep", "The pinned messages list"), ("notifications", "Notification settings")].into_iter().enumerate() { self.tool(ic, r(b.x - 12.0 - 32.0 - 42.0 * i as f64, a.y + 9.5, 32.0, 28.0), 20.0, muted(), Act::Soon(what), ""); }
+        self.g.textc(&name, a.x + 16.0 + w, cy, st(16.0, 700).max((x - a.x - 24.0 - w).max(20.0)), strong());
     }
+    /// Whether mentions are silent on this server.
+    pub fn hushed(&self) -> bool { self.prefs.get("mentions_muted").b(&crate::net::host_port(&self.domain)) }
 
-    fn board_name(&self) -> String { self.rooms.iter().flat_map(|r| &r.boards).find(|b| b.id == self.board).map(|b| b.name.clone()).unwrap_or_default() }
+    pub fn board_name(&self) -> String { self.rooms.iter().flat_map(|r| &r.boards).find(|b| b.id == self.board).map(|b| b.name.clone()).unwrap_or_default() }
 
     /// The message box at the bottom of `a`; gives the height it takes.
     fn composer(&mut self, a: Rect) -> f64 {
@@ -274,6 +285,9 @@ impl App {
         let focus = self.focus == Some(Box_::Compose);
         total += self.paint_waiting(b.x, a.bottom() - total, b.w);
         self.box_at = (b.right(), b.y);
+        self.x.box_rect = b;
+        // A plugin's answer, just for you.
+        if let Some(said) = self.x.said.take() { if !said.panel { let n = suggest::title(&self.plugin(&said.plugin)); let h = self.measured(|s| s.paint_said(&said, &n, b.x, 0.0, b.w, true)); self.paint_said(&said, &n, b.x, a.bottom() - total - h - 6.0, b.w, true); total += h + 6.0; } self.x.said = Some(said); }
         if tiles > 0.0 { let k = if focus { accent_dim() } else { line() }; self.g.corners(b, [0.0, 0.0, 8.0, 8.0], k); self.g.corners(b.grow(-1.0), [0.0, 0.0, 7.0, 7.0], bg3()); }
         else { self.g.round(b, 8.0, bg3()); self.g.border(b, 8.0, 1.0, if focus { accent_dim() } else { line() }); }
         self.hit(b, Act::Focus(Box_::Compose), Cursor::Text, "");
@@ -282,7 +296,8 @@ impl App {
         let hint = format!("Message  #{}", self.board_name());
         let caret = self.caret();
         self.boxes[&Box_::Compose].draw(&self.g, r(b.x + 47.0, b.y + (h - th) / 2.0, tw, th), style, 22.32, &hint, focus, caret);
-        self.tool("sticker", r(b.right() - 111.0, cy - 16.0, 28.0, 32.0), 24.0, muted(), Act::Soon("Stickers"), "");
+        let st_ = matches!(self.dialog, Some(Dialog::Stickers));
+        self.tool("sticker", r(b.right() - 111.0, cy - 16.0, 28.0, 32.0), 24.0, if st_ { rgb(0xfaa61a) } else { muted() }, Act::Do("stickers", String::new()), "Stickers");
         let picking = matches!(self.dialog, Some(Dialog::Emoji(None, _)));
         self.tool("mood", r(b.right() - 75.0, cy - 16.0, 28.0, 32.0), 24.0, if picking { rgb(0xfaa61a) } else { muted() }, Act::Emoji(None), "Emoji");
         let some = !self.boxes[&Box_::Compose].text.trim().is_empty() || !self.files_up.is_empty();
@@ -308,6 +323,8 @@ impl App {
         // what's in view is drawn.
         let mut rows: Vec<(f64, bool, bool)> = Vec::with_capacity(c.msgs.len()); // height, grouped, new day
         let mut total = 16.0 + 32.0;
+        let notes = self.x.notices.get(&self.board).cloned().unwrap_or_default();
+        let after = |i: usize, c: &Chan| -> Vec<Notice> { let (from, to) = (c.msgs[i].at, c.msgs.get(i + 1).map_or(i64::MAX, |m| m.at)); if c.old { return vec![]; } notes.iter().filter(|n| (n.at >= from || i == 0) && n.at < to).cloned().collect() };
         for i in 0..c.msgs.len() {
             let (m, prev) = (&c.msgs[i], i.checked_sub(1).map(|i| &c.msgs[i]));
             let day = prev.is_none_or(|p| !same_day(p.at, m.at));
@@ -317,13 +334,20 @@ impl App {
                 Some(&(hw, hg, h)) if hw == w && hg == g && !editing => h,
                 _ => { let h = self.paint_msg(m, g, x, 0.0, w, false); if !editing { c.heights.insert(m.id.clone(), (w, g, h)); } h }
             };
+            let h = if notes.is_empty() { h } else { let v = after(i, c); if v.is_empty() { h } else { h + self.measured(|s| s.paint_notices(&v, x, 0.0, w)) } };
             total += h + if day { 39.0 } else { 0.0 };
             rows.push((h, g, day));
         }
         total += 16.0;
         let most = (total - a.h).max(0.0);
+        // Newer messages put in below what was being read; then a message
+        // that's been jumped to, kept in the middle while things load.
+        let below = |id: &str| c.msgs.iter().position(|m| m.id == id).map(|i| (rows[i + 1..].iter().map(|r| r.0 + if r.2 { 39.0 } else { 0.0 }).sum::<f64>(), rows[i].0));
+        if let Some(id) = c.kept.take() { if let Some((b, _)) = below(&id) { c.scroll += b; } }
+        if let Some((id, t)) = &c.hold { if let Some((b, h)) = below(id) { c.scroll = (b + 16.0 + h / 2.0 - a.h / 2.0).max(0.0); } if t.elapsed() > Duration::from_millis(1500) { c.hold = None; } }
         c.scroll = c.scroll.min(most);
         c.most = most;
+        if c.old && c.scroll < 300.0 && !c.newer && !self.offline && c.hold.is_none() { if let Some(m) = c.msgs.last() { c.newer = true; self.send(Cmd::Around { board: self.board.clone(), id: m.id.clone() }); } }
         if c.scroll > most - 400.0 && !c.start && !c.older && !self.offline { if let Some(m) = c.msgs.first() { c.older = true; self.send(Cmd::Older { board: self.board.clone(), before: m.id.clone() }); } }
         // Pulled past the end: held a moment, then back.
         let pull = { let t = self.stretch.1.elapsed().as_secs_f64() - 0.11; self.stretch.0 * if t <= 0.0 { 1.0 } else { (1.0 - t / 0.38).clamp(0.0, 1.0).powi(3) } };
@@ -332,7 +356,7 @@ impl App {
         let top = if c.start { "— Beginning of the channel —" } else { "Loading older messages…" };
         if y + 32.0 > a.y { self.g.centre(top, r(x, y, w, 32.0), st(13.6, 400).italic(), muted()); }
         y += 32.0;
-        for (m, (h, g, day)) in c.msgs.iter().zip(rows) {
+        for (i, (m, (h, g, day))) in c.msgs.iter().zip(rows).enumerate() {
             if day {
                 if y + 39.0 > a.y && y < a.bottom() {
                     let l = self.g.layout(&util::long_date(m.at), st(12.0, 600), &[]);
@@ -343,14 +367,31 @@ impl App {
                 }
                 y += 39.0;
             }
-            if y + h > a.y && y < a.bottom() { self.paint_msg(m, g, x, y, w, true); }
+            if y + h > a.y && y < a.bottom() {
+                self.paint_msg(m, g, x, y, w, true);
+                if !notes.is_empty() { let v = after(i, c); if !v.is_empty() { let mh = c.heights.get(&m.id).map_or(h, |h| h.2); self.paint_notices(&v, x, y + mh, w); } }
+            }
             y += h;
         }
         if total > a.h {
             let th = (a.h * a.h / total).max(30.0);
             self.g.round(r(a.right() - 6.0, a.y + (a.h - th) * (1.0 - c.scroll / most), 6.0, th), 3.0, bg3());
         }
-        if c.scroll > 300.0 {
+        if c.old {
+            // Not the newest part: a way back to it.
+            let t = if c.missed > 0 { format!("You’re looking at older messages — {} new since", c.missed) } else { "You’re looking at older messages".into() };
+            let (l, j) = (self.g.layout(&t, st(13.1, 600), &[]), self.g.layout("Jump to present", st(13.1, 700), &[]));
+            let bw = (l.w + j.w + 66.0).min(a.w - 24.0);
+            let b = r(a.mid().0 - bw / 2.0, a.bottom() - 42.0, bw, 34.0);
+            self.shadow(b, 17.0);
+            self.g.round(b, 17.0, if self.hot(b) { lighten(accent()) } else { accent() });
+            self.g.push(b);
+            self.g.draw(&l, b.x + 16.0, b.mid().1 - l.h / 2.0, WHITE);
+            self.g.pop();
+            self.g.draw(&j, b.right() - j.w - 36.0, b.mid().1 - j.h / 2.0, WHITE);
+            self.g.icon("arrow_downward", b.right() - 30.0, b.y + 9.0, 16.0, WHITE);
+            self.hit(b, Act::Bottom, Cursor::Hand, "");
+        } else if c.scroll > 300.0 {
             let b = r(a.right() - 60.0, a.bottom() - 46.0, 36.0, 36.0);
             self.g.round(b, 18.0, bg3());
             self.g.border(b, 18.0, 1.0, line());
@@ -449,32 +490,17 @@ impl App {
             }
             cy += th + 58.0;
         } else if !m.text.is_empty() {
-            let (text, gaps) = self.with_gaps(&m.text);
-            let big = m.state != State::Locked && emoji_only(&text);
-            let dim = matches!(m.state, State::Locked | State::Broken);
-            let links = if big || dim { vec![] } else { find_links(&text) };
-            let mut marks: Marks = links.iter().map(|l| (l.0.clone(), Mark::Color(accent()))).collect();
-            let hover = on.then(|| self.hover.first().cloned()).flatten();
-            if let (true, Some(Act::Link(u))) = (hot, &hover) { marks.extend(links.iter().filter(|l| l.1 == *u).map(|l| (l.0.clone(), Mark::Underline))); }
-            if text.contains('@') {
-                for p in self.people.list.iter().map(|p| p.user.as_str()).chain(["everyone"]) { for at in mentions(&text, p) { marks.push((at.clone(), Mark::Color(rgb(0xc9d3ff)))); marks.push((at, Mark::Back(rgb(0x2b3350)))); } }
+            let (rest, stickers) = self.stickers_in(&m.text);
+            if !rest.is_empty() { cy += self.paint_words(m, &rest, bx, cy, bw, on); }
+            for (name, id) in &stickers {
+                let b = r(bx, cy + 4.0, 160.0, 160.0);
+                if matches!(self.x.sticker_pics.get(id), Some(Pic::Failed)) {
+                    let l = self.g.layout(&format!("{name} (sticker not here any more)"), st(13.6, 400).max(bw - 50.0), &[]);
+                    if on { let q = r(bx, cy + 4.0, l.w + 44.0, 34.0); self.g.dashed(q, 8.0, 1.0, line()); self.g.icon("sticker", q.x + 11.0, q.y + 8.0, 18.0, muted()); self.g.draw(&l, q.x + 34.0, q.mid().1 - l.h / 2.0, muted()); }
+                    cy += 42.0;
+                } else { if on { self.sticker(id, b); } cy += 168.0; }
             }
-            if !big { marks.extend(emoji_marks(&text, 14.4)); }
-            marks.extend(gaps.iter().map(|g| (g.0..g.0 + super::emoji::GAP.len_utf8(), Mark::Gap(if big { 8000 } else { 2600 }))));
-            let s = if big { st(79.2 / super::emoji::EM, 400).wrap(bw, 92.0) } else { st(14.4, 400).wrap(bw, BODY) };
-            let l = self.g.layout(&text, if dim { s.italic() } else { s }, &marks);
-            if on {
-                self.g.draw(&l, bx, cy, if dim { muted() } else if m.state == State::Forged { rgb(0xf47373) } else { ink() });
-                if !links.is_empty() { let at = r(bx, cy, l.w, l.h).meet(&self.g.clip()); if at.h > 0.0 { self.links.push(Links { at: r(bx, cy, l.w, l.h), l: l.clone(), text: text.clone(), links }); } }
-            }
-            if on {
-                for (at, id) in &gaps {
-                    let c = l.char_at(*at);
-                    let q = c.w - if big { 2.0 } else { 1.5 };
-                    self.emoji_picture(id, r(bx + c.x + (c.w - q) / 2.0, cy + c.y + (c.h - q) / 2.0, q, q));
-                }
-            }
-            cy += l.h;
+            if matches!(m.state, State::Plain | State::Ok) { cy += self.link_card(m, bx, cy, bw, on); }
         }
         if !m.reactions.is_empty() {
             cy += 4.0;
@@ -517,18 +543,13 @@ impl App {
 
     fn attachment(&mut self, m: &Msg, i: usize, f: &Att, x: f64, y: f64, w: f64, on: bool) -> f64 {
         let key = format!("{}#{i}", m.id);
-        let picture = f.mime.starts_with("image/") && f.mime != "image/svg+xml" && !f.missing && !f.spoiler && f.size < 24 << 20;
+        let picture = f.mime.starts_with("image/") && f.mime != "image/svg+xml" && !f.missing && f.size < 24 << 20;
         if picture && !matches!(self.files.get(&key), Some((Pic::Failed, _))) {
             // Its shape comes with the message, so nothing jumps when it loads.
             let (iw, ih) = match self.files.get(&key) { Some((Pic::Got(p), _)) if f.w == 0 => (p.w, p.h), _ if f.w > 0 && f.h > 0 => (f.w as f64, f.h as f64), _ => (320.0, 200.0) };
             let k = (520f64.min(w) / iw).min(350.0 / ih).min(1.0);
             let a = r(x, y, iw * k, ih * k);
-            if on {
-                if !self.files.contains_key(&key) { self.files.insert(key.clone(), (Pic::Asked, Instant::now())); self.send(Cmd::File { id: key.clone(), meta: f.clone(), save: false }); }
-                let e = self.files.get_mut(&key).unwrap();
-                e.1 = Instant::now();
-                if let Pic::Got(p) = &e.0 { self.g.image(p, a, 8.0, 1.0); self.hit(a, Act::Picture(key), Cursor::Hand, ""); } else { self.g.round(a, 8.0, bg2()); self.g.centre("Loading…", a, st(12.5, 400), muted()); }
-            }
+            if on { self.file_picture(&key, f, a, 8.0); }
             return a.h;
         }
         let size = if f.missing { "not found".into() } else if f.size >= 1 << 20 { format!("{:.1} MB", f.size as f64 / 1048576.0) } else if f.size > 0 { format!("{} KB", (f.size + 1023) / 1024) } else { String::new() };
@@ -547,12 +568,130 @@ impl App {
         38.0
     }
 
-    /// Scrolls to a message that's loaded, and lights it up.
-    pub fn go_to(&mut self, id: &str) {
-        let Some(c) = self.chans.get_mut(&self.board) else { return };
-        let Some(i) = c.msgs.iter().position(|m| m.id == id) else { return self.toast("That message is further back — scroll up to load it") };
-        let below: f64 = c.msgs[i + 1..].iter().map(|m| c.heights.get(&m.id).map_or(40.0, |h| h.2)).sum();
-        c.scroll = (below - 200.0).max(0.0);
+    /// An attached picture: its place until it's here, or its cover if it's a spoiler.
+    pub fn file_picture(&mut self, key: &str, f: &Att, a: Rect, q: f64) {
+        let covered = f.spoiler && !self.x.shown.contains(key);
+        if covered {
+            let hot = self.hot(a);
+            self.g.round(a, q, bg2());
+            self.g.shades(a, q, &[fade(accent(), 0.10), fade(accent(), 0.28), fade(accent(), 0.06)], true);
+            let l = self.g.layout("SPOILER", st(12.5, 700).spacing(0.5), &[]);
+            let b = r(a.mid().0 - l.w / 2.0 - 14.0, a.mid().1 - 16.0, l.w + 28.0, 32.0);
+            self.g.round(b, 16.0, if hot { 0x000000cc } else { 0x0000008c });
+            self.g.draw(&l, b.x + 14.0, b.mid().1 - l.h / 2.0, WHITE);
+            return self.hit(a, Act::Do("reveal", key.into()), Cursor::Hand, "Show it");
+        }
+        if !self.files.contains_key(key) { if self.g.clip().w <= 0.0 { return; } self.files.insert(key.into(), (Pic::Asked, Instant::now())); self.send(Cmd::File { id: key.into(), meta: f.clone() }); }
+        let (p, _) = self.files.remove(key).unwrap();
+        match &p {
+            Pic::Got(i) => { let hot = self.hot(a); self.animate(key, i, hot); self.g.image(i, a, q, 1.0); self.hit(a, Act::Picture(key.into()), Cursor::Hand, ""); }
+            p => { self.g.round(a, q, bg2()); self.g.centre(if matches!(p, Pic::Failed) { "Couldn’t load it" } else { "Loading…" }, a, st(12.5, 400), muted()); }
+        }
+        self.files.insert(key.into(), (p, Instant::now()));
+    }
+
+    /// A message's words; gives their height.
+    fn paint_words(&mut self, m: &Msg, t: &str, x: f64, y: f64, w: f64, on: bool) -> f64 {
+        let s = self.shown_text(t);
+        let big = m.state != State::Locked && emoji_only(&s.text);
+        let dim = matches!(m.state, State::Locked | State::Broken);
+        let mut marks = if big || dim { vec![] } else { s.marks };
+        if !big && !dim { marks.extend(self.command_marks(&s.text)); }
+        if on && !dim { if let Some(h) = self.hover.first() { for (at, act) in &s.spots { if act == h { marks.push((at.clone(), if matches!(act, Act::Link(_)) { Mark::Underline } else { Mark::Back(accent()) })); if !matches!(act, Act::Link(_)) { marks.push((at.clone(), Mark::Color(WHITE))); } } } } }
+        if !big { marks.extend(emoji_marks(&s.text, 14.4)); }
+        marks.extend(s.gaps.iter().map(|g| (g.0..g.0 + super::emoji::GAP.len_utf8(), Mark::Gap(if big { 8000 } else { 2600 }))));
+        if on { if let Some(at) = self.picked_range(&m.id) { if s.text.get(at.clone()).is_some() { marks.push((at, Mark::Back(rgb(0x4e5d94)))); } } }
+        let k = if big { st(79.2 / super::emoji::EM, 400).wrap(w, 92.0) } else { st(14.4, 400).wrap(w, BODY) };
+        let l = self.g.layout(&s.text, if dim { k.italic() } else { k }, &marks);
+        if on {
+            self.g.draw(&l, x, y, if dim { muted() } else if m.state == State::Forged { rgb(0xf47373) } else { ink() });
+            for (at, id) in &s.gaps {
+                let c = l.char_at(*at);
+                let q = c.w - if big { 2.0 } else { 1.5 };
+                self.emoji_picture(id, r(x + c.x + (c.w - q) / 2.0, y + c.y + (c.h - q) / 2.0, q, q));
+            }
+            self.spots(m.id.clone(), r(x, y, l.w, l.h), l.clone(), &s.text, if dim { vec![] } else { s.spots });
+        }
+        l.h
+    }
+
+    /// What's behind a message's first link: the picture itself if it's one,
+    /// or the card the sender's app made.
+    fn link_card(&mut self, m: &Msg, x: f64, y: f64, w: f64, on: bool) -> f64 {
+        if !m.text.contains("http") { return 0.0; }
+        let Some(url) = find_links(&m.text).into_iter().next().map(|l| l.1) else { return 0.0 };
+        let path = url.split(['?', '#']).next().unwrap_or("").to_lowercase();
+        let card = m.preview.as_ref().filter(|p| p.url == url);
+        if [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| path.ends_with(e)) || card.is_some_and(|p| p.kind == "image") {
+            let key = format!("web:{url}");
+            return match self.x.icons.get(&key) {
+                Some(Pic::Failed) => 0.0, // the link's still there
+                Some(Pic::Got(i)) => {
+                    let k = (520f64.min(w) / i.full.0 as f64).min(350.0 / i.full.1 as f64).min(1.0);
+                    let a = r(x, y + 8.0, i.full.0 as f64 * k, i.full.1 as f64 * k);
+                    if on { if let Some(Pic::Got(i)) = self.x.icons.remove(&key) { let hot = self.hot(a); self.animate(&key, &i, hot); self.g.image(&i, a, 8.0, 1.0); self.hit(a, Act::Picture(key.clone()), Cursor::Hand, ""); self.x.icons.insert(key, Pic::Got(i)); } }
+                    a.h + 8.0
+                }
+                _ => { if on { let a = r(x, y + 8.0, 320.0, 200.0); self.g.round(a, 8.0, bg2()); self.g.centre("Loading…", a, st(12.5, 400), muted()); if !self.x.icons.contains_key(&key) { self.x.icons.insert(key, Pic::Asked); self.send(Cmd::Web(url)); } } 208.0 }
+            };
+        }
+        let Some(p) = card.filter(|p| !p.title.is_empty() || !p.desc.is_empty() || p.image.is_some()).cloned() else { return 0.0 };
+        let host = url.split("://").nth(1).unwrap_or("").split(['/', '?', '#', ':']).next().unwrap_or("").trim_start_matches("www.").to_lowercase();
+        let video = ["youtube.com", "youtu.be", "vimeo.com", "twitch.tv"].iter().any(|h| host == *h || host.ends_with(&format!(".{h}")));
+        let cw = 432f64.min(w);
+        let (tx, tw) = (x + 18.0, cw - 34.0);
+        let key = format!("card:{}", m.id);
+        if let Some(d) = &p.image { if !self.x.icons.contains_key(&key) { let i = Image::decode(d, 900.0).map_or(Pic::Failed, Pic::Got); self.x.icons.insert(key.clone(), i); } }
+        let pic = match self.x.icons.get(&key) { Some(Pic::Got(i)) => { let k = (tw / i.w).min(300.0 / i.h).min(1.0); Some((i.w * k, i.h * k)) } _ => None };
+        let site = (!p.site.is_empty()).then(|| self.g.layout(&p.site, st(12.0, 400).max(tw), &[]));
+        let hot = on && self.hover.first() == Some(&Act::Link(url.clone()));
+        let title = (!p.title.is_empty()).then(|| self.g.layout(&p.title, st(15.2, 600).wrap(tw, 19.8), &if hot { vec![(0..p.title.len(), Mark::Underline)] } else { vec![] }));
+        let desc = (!p.desc.is_empty() && !video).then(|| { let t: String = p.desc.chars().take(400).collect(); self.g.layout(&t, st(13.1, 400).wrap(tw, 18.4), &[]) });
+        let dh = desc.as_ref().map_or(0.0, |l| l.h.min(18.4 * 5.0));
+        let h = 10.0 + site.as_ref().map_or(0.0, |l| l.h + 2.0) + title.as_ref().map_or(0.0, |l| l.h + 6.0) + if dh > 0.0 { dh + 6.0 } else { 0.0 } + pic.map_or(0.0, |p| p.1 + 12.0) + 16.0;
+        if on {
+            let a = r(x, y + 8.0, cw, h);
+            self.g.round(a, 6.0, bg2());
+            self.g.border(a, 6.0, 1.0, if hot { mix(accent(), line(), 0.55) } else { line() });
+            self.g.corners(r(a.x, a.y, 4.0, a.h), [4.0, 0.0, 0.0, 4.0], accent());
+            self.hit(a, Act::Link(url), Cursor::Hand, "");
+            let mut cy = a.y + 10.0;
+            if let Some(l) = &site { self.g.draw(l, tx, cy + 2.0, muted()); cy += l.h + 2.0; }
+            if let Some(l) = &title { self.g.draw(l, tx, cy + 6.0, accent()); cy += l.h + 6.0; }
+            if let Some(l) = &desc { self.g.push(r(tx, cy + 6.0, tw, dh)); self.g.draw(l, tx, cy + 6.0, fade(ink(), 0.85)); self.g.pop(); cy += dh + 6.0; }
+            if let (Some((pw, ph)), Some(Pic::Got(i))) = (pic, self.x.icons.get(&key)) {
+                let b = r(tx, cy + 12.0, pw, ph);
+                self.g.image(i, b, 6.0, 1.0);
+                if video { let (px, py) = b.mid(); self.g.circle(px, py, 28.0, if hot { 0x000000bf } else { 0x00000099 }); self.g.icon("play_arrow", px - 15.0, py - 15.0, 30.0, WHITE); }
+            }
+        }
+        h + 8.0
+    }
+
+    /// Things plugins said to the whole channel; gives their height.
+    fn paint_notices(&mut self, v: &[Notice], x: f64, y: f64, w: f64) -> f64 {
+        let mut cy = y;
+        for n in v {
+            let p = self.plugin(&n.plugin);
+            if p.b("blocked") { continue; }
+            let l = self.g.layout(&n.text, st(14.0, 400).wrap(w - 64.0, 20.0), &[]);
+            self.plugin_icon(&p, r(x + 16.0, cy + 5.0, 20.0, 20.0));
+            let t = self.g.textc(&suggest::title(&p), x + 56.0, cy + 14.0, st(13.1, 700), strong());
+            let b = self.badge("PLUGIN", x + 64.0 + t, cy + 14.0);
+            self.g.textc(&util::clock_time(n.at), x + 72.0 + t + b, cy + 14.5, st(11.5, 400), muted());
+            self.g.draw(&l, x + 56.0, cy + 25.0, ink());
+            cy += l.h + 33.0;
+        }
+        cy - y
+    }
+
+    /// Scrolls to a message and lights it up, loading that part if it's further back.
+    pub fn go_to(&mut self, id: &str) { let b = self.board.clone(); self.jump(&b, id); }
+    /// Puts a message that's loaded in the middle, lit up.
+    pub fn light(&mut self, id: &str) {
+        let b = self.board.clone();
+        if let Some(c) = self.chans.get_mut(&b) { c.hold = Some((id.into(), Instant::now())); }
+        self.stop_gliding();
         self.flash = Some((id.into(), Instant::now()));
     }
 

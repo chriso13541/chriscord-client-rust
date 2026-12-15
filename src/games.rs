@@ -26,6 +26,10 @@ pub fn program_name(p: &str) -> String { let b = base(p); b.rsplit_once('.').map
 #[derive(Default)]
 struct Proc { pid: u32, paths: Vec<String>, args: Vec<String>, env: HashMap<String, String> }
 
+/// (Only Linux says what's running this simply: nothing is found elsewhere yet.)
+#[cfg(not(target_os = "linux"))]
+fn procs() -> Vec<Proc> { vec![] }
+#[cfg(target_os = "linux")]
 fn procs() -> Vec<Proc> {
     use std::os::unix::fs::MetadataExt;
     let me = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);

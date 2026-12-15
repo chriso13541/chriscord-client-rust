@@ -29,6 +29,8 @@ impl Json {
     pub fn str(&self) -> &str { if let Json::Str(s) = self { s } else { "" } }
     pub fn opt_str(&self) -> Option<&str> { if let Json::Str(s) = self { Some(s) } else { None } }
     pub fn s(&self, k: &str) -> String { self.get(k).str().to_string() }
+    /// Its own text, if it's text (or a number, in words).
+    pub fn s_(&self) -> String { match self { Json::Str(s) => s.clone(), Json::Null => String::new(), x => x.to_string() } }
     pub fn i(&self, k: &str) -> i64 { self.get(k).int() }
     pub fn b(&self, k: &str) -> bool { matches!(self.get(k), Json::Bool(true)) }
     pub fn int(&self) -> i64 {
@@ -59,6 +61,24 @@ impl Json {
         p.ws();
         (p.i == p.b.len()).then_some(v)
     }
+
+    /// A top-level field exactly as it's written.
+    pub fn raw<'a>(s: &'a str, k: &str) -> Option<&'a str> {
+        let mut p = P { b: s.as_bytes(), i: 0, depth: 0 };
+        if !p.eat(b'{') { return None; }
+        loop {
+            p.ws();
+            let n = p.string()?;
+            if !p.eat(b':') { return None; }
+            p.ws();
+            let at = p.i;
+            p.value()?;
+            if n == k { return s.get(at..p.i); }
+            if !p.eat(b',') { return None; }
+        }
+    }
+    /// As Go writes it: with `<`, `>` and `&` escaped (for hashes of it).
+    pub fn go(&self) -> String { self.to_string().replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029") }
 
     pub fn pretty(&self) -> String { let mut o = String::new(); self.write(&mut o, Some(0)); o }
 
@@ -250,6 +270,12 @@ mod tests {
         assert_eq!(j.get("b").get("c").str(), "x\"\\\né🦀");
         assert_eq!(Json::parse(&j.to_string()).unwrap(), j);
         assert_eq!(Json::parse(&j.pretty()).unwrap(), j);
+    }
+    #[test]
+    fn as_written() {
+        assert_eq!(Json::raw(r#"{"a": {"x" : 1.50}, "b":[1 ,2]}"#, "a"), Some(r#"{"x" : 1.50}"#));
+        assert_eq!(Json::raw(r#"{"a":1,"b":[1 ,2] }"#, "b"), Some("[1 ,2]"));
+        assert_eq!(Json::from("<&>").go(), r#""\u003c\u0026\u003e""#);
     }
     #[test]
     fn refuses_junk() {

@@ -136,7 +136,7 @@ pub fn upload(base: &str, token: &str, job: &Job, limit: u64, progress: &dyn Fn(
 }
 
 /// Fetches a file and writes it, decrypted, to `to` (only once it's all there).
-pub fn download(base: &str, token: &str, url: &str, key: Option<&Key>, size: u64, to: &Path) -> Res<()> {
+pub fn download(base: &str, token: &str, url: &str, key: Option<&Key>, size: u64, to: &Path, tick: &mut dyn FnMut(u64, u64) -> bool) -> Res<()> {
     let stored = url.strip_prefix("/api/files/").filter(|s| !s.is_empty() && !s.contains('/')).ok_or("it isn't on this server")?;
     let a = Addr::parse(&net::normalise(base)).ok_or("bad address")?;
     let mut c = Conn::open(&a)?;
@@ -144,12 +144,14 @@ pub fn download(base: &str, token: &str, url: &str, key: Option<&Key>, size: u64
     c.write_all(format!("GET /api/files/{} HTTP/1.1\r\nHost: {}\r\nX-Session-Token: {token}\r\nConnection: close\r\n\r\n", pct(stored), a.host_header()).as_bytes()).map_err(|e| e.to_string())?;
     let mut r = BufReader::with_capacity(CHUNK, c);
     let h = http::head(&mut r).map_err(|e| e.to_string())?;
+    let total = if size > 0 { size } else { h.len.unwrap_or(0) as u64 };
+    let mut r = Counted { r: &mut r, n: 0, total, tick, told: 0 };
     if h.status != 200 { return Err(match h.status { 404 => "the file is gone".into(), s => format!("HTTP {s}") }); }
     let part = to.with_extension(format!("part{}", std::process::id()));
     let res = (|| {
         let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
         match key {
-            None => { let n = h.len.ok_or("the server didn't say how big it is")? as u64; if std::io::copy(&mut r.take(n), &mut f).map_err(|e| e.to_string())? != n { return Err("the connection stopped".to_string()); } }
+            None => { let n = h.len.ok_or("the server didn't say how big it is")? as u64; if std::io::copy(&mut (&mut r).take(n), &mut f).map_err(|e| e.to_string())? != n { return Err("the connection stopped".to_string()); } }
             Some(k) => open_to(&mut f, &mut r, k, size)?,
         }
         f.sync_all().map_err(|e| e.to_string())?;
@@ -157,6 +159,17 @@ pub fn download(base: &str, token: &str, url: &str, key: Option<&Key>, size: u64
     })();
     if res.is_err() { let _ = std::fs::remove_file(&part); }
     res
+}
+
+/// Says how much has been read as it goes; stops when told to.
+struct Counted<'a> { r: &'a mut dyn Read, n: u64, total: u64, tick: &'a mut dyn FnMut(u64, u64) -> bool, told: u64 }
+impl Read for Counted<'_> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.r.read(b)?;
+        self.n += n as u64;
+        if self.n >= self.told + (128 << 10) || self.n >= self.total { self.told = self.n; if !(self.tick)(self.n.min(self.total.max(1)), self.total) { return Err(std::io::Error::other("cancelled")); } }
+        Ok(n)
+    }
 }
 
 fn open_to(out: &mut dyn Write, src: &mut dyn Read, key: &Key, size: u64) -> Res<()> {

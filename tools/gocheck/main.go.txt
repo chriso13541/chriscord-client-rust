@@ -17,7 +17,20 @@ func bot() {
 	fmt.Println("Go takes a bot made here: certificate, token and link")
 }
 
+// A plugin, as the Go client's lane.go has it: lets two lanes open.
+func lane() {
+	seed := make([]byte, 32); rand.Read(seed); P := ident(seed, "plug"); in := bufio.NewScanner(os.Stdin); in.Buffer(nil, 1<<20)
+	b, _ := json.Marshal(map[string]string{"key": P.idHex, "enc": hex.EncodeToString(P.encPub[:]), "ek": hex.EncodeToString(P.pqDK.EncapsulationKey().Bytes())}); fmt.Println(string(b))
+	for _, v := range []int{2, 1} {
+		var m struct { Eph, Kem, Data, Sid string; N uint64 }; in.Scan(); json.Unmarshal(in.Bytes(), &m); k, h, err := laneAcceptAtPlugin(P.idHex, P.encPriv, P.pqDK, m.Eph, m.Kem, m.Data, time.Now())
+		if err != nil || h.V != v || h.Name != "Zoë" || k.SID != m.Sid { fmt.Fprintln(os.Stderr, "FAILED: Go refuses the lane:", err, h); os.Exit(1) }
+		in.Scan(); json.Unmarshal(in.Bytes(), &m); p, err := k.open(laneToPlugin, m.N, m.Data); if err != nil || !strings.Contains(string(p), `"song":"é"`) { fmt.Fprintln(os.Stderr, "FAILED: Go can't open a command:", err); os.Exit(1) }
+		n, d := k.seal(laneFromPlugin, []byte(`{"t":"reply","content":"héllo"}`)); b, _ := json.Marshal(map[string]any{"n": n, "data": d}); fmt.Println(string(b))
+	}
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "lane" { lane(); return }
 	if len(os.Args) > 1 && os.Args[1] == "bot" { bot(); return }
 	w := bufio.NewWriter(os.Stdout); defer w.Flush(); out := func(v any) { b, _ := json.Marshal(v); w.Write(b); w.WriteByte('\n') }
 	rnd := mr.New(mr.NewSource(time.Now().UnixNano())); h := hex.EncodeToString

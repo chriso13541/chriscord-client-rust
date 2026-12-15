@@ -1,69 +1,14 @@
 //! All the cryptography Chriscord uses, in one place.
 //!
-//! The classical half is OpenSSL's (libcrypto): SHA-256, HMAC/HKDF, AES-GCM,
-//! ChaCha20-Poly1305, Ed25519 and X25519. The rest isn't in every OpenSSL 3
-//! people have, so it's here: Argon2id (3.2+), ML-KEM-768 and ML-DSA-65
-//! (3.5+). Those three are checked against independent implementations by
-//! tools/check_crypto.py.
+//! The classical half is aws-lc-rs (the same library rustls uses): SHA-256,
+//! HMAC/HKDF, AES-GCM, ChaCha20-Poly1305, Ed25519 and X25519, with the
+//! processor's own instructions where it has them. Argon2id, ML-KEM-768 and
+//! ML-DSA-65 are RustCrypto's. tools/check_crypto.py checks them against
+//! OpenSSL's, and tools/gocheck against the Go client.
 
-pub mod argon2;
-pub mod keccak;
-pub mod mldsa;
-pub mod mlkem;
+use aws_lc_rs::{aead, agreement, digest, hmac as mac, rand as lcrand, signature::{self, KeyPair}};
 
-use std::ffi::{c_char, c_int, c_uchar, c_void};
-use std::ptr::{null, null_mut};
-
-type P = *mut c_void;
-type CP = *const c_void;
-
-extern "C" {
-    fn RAND_bytes(b: *mut u8, n: c_int) -> c_int;
-    fn SHA256(d: *const u8, n: usize, out: *mut u8) -> *mut u8;
-    fn EVP_sha256() -> CP;
-    fn HMAC(md: CP, key: CP, kl: c_int, d: *const u8, n: usize, out: *mut u8, ol: *mut u32) -> *mut u8;
-    fn EVP_aes_256_gcm() -> CP;
-    fn EVP_chacha20_poly1305() -> CP;
-    fn EVP_CIPHER_CTX_new() -> P;
-    fn EVP_CIPHER_CTX_free(c: P);
-    fn EVP_CIPHER_CTX_ctrl(c: P, t: c_int, a: c_int, p: P) -> c_int;
-    fn EVP_EncryptInit_ex(c: P, t: CP, e: P, k: *const u8, iv: *const u8) -> c_int;
-    fn EVP_EncryptUpdate(c: P, o: *mut u8, ol: *mut c_int, i: *const u8, il: c_int) -> c_int;
-    fn EVP_EncryptFinal_ex(c: P, o: *mut u8, ol: *mut c_int) -> c_int;
-    fn EVP_DecryptInit_ex(c: P, t: CP, e: P, k: *const u8, iv: *const u8) -> c_int;
-    fn EVP_DecryptUpdate(c: P, o: *mut u8, ol: *mut c_int, i: *const u8, il: c_int) -> c_int;
-    fn EVP_DecryptFinal_ex(c: P, o: *mut u8, ol: *mut c_int) -> c_int;
-    fn EVP_PKEY_new_raw_private_key(t: c_int, e: P, k: *const u8, n: usize) -> P;
-    fn EVP_PKEY_new_raw_public_key(t: c_int, e: P, k: *const u8, n: usize) -> P;
-    fn EVP_PKEY_get_raw_public_key(k: CP, o: *mut u8, n: *mut usize) -> c_int;
-    fn EVP_PKEY_free(k: P);
-    fn EVP_MD_CTX_new() -> P;
-    fn EVP_MD_CTX_free(c: P);
-    fn EVP_DigestSignInit(c: P, pc: P, md: CP, e: P, k: P) -> c_int;
-    fn EVP_DigestSign(c: P, s: *mut u8, sl: *mut usize, d: *const u8, n: usize) -> c_int;
-    fn EVP_DigestVerifyInit(c: P, pc: P, md: CP, e: P, k: P) -> c_int;
-    fn EVP_DigestVerify(c: P, s: *const u8, sl: usize, d: *const u8, n: usize) -> c_int;
-    fn EVP_PKEY_CTX_new(k: P, e: P) -> P;
-    fn EVP_PKEY_CTX_free(c: P);
-    fn EVP_PKEY_derive_init(c: P) -> c_int;
-    fn EVP_PKEY_derive_set_peer(c: P, k: P) -> c_int;
-    fn EVP_PKEY_derive(c: P, o: *mut u8, n: *mut usize) -> c_int;
-    fn ERR_clear_error();
-    fn OPENSSL_cleanse(p: P, n: usize);
-    fn OpenSSL_version(t: c_int) -> *const c_char;
-}
-
-const X25519: c_int = 1034;
-const ED25519: c_int = 1087;
-
-pub fn openssl_version() -> String {
-    unsafe { std::ffi::CStr::from_ptr(OpenSSL_version(0)) }.to_string_lossy().into()
-}
-
-pub fn random(b: &mut [u8]) {
-    let ok = unsafe { RAND_bytes(b.as_mut_ptr(), b.len() as c_int) };
-    assert!(ok == 1, "no randomness from OpenSSL"); // never go on with guessable keys
-}
+pub fn random(b: &mut [u8]) { lcrand::fill(b).expect("no randomness"); } // never go on with guessable keys
 
 pub fn random_n<const N: usize>() -> [u8; N] {
     let mut b = [0; N];
@@ -71,26 +16,17 @@ pub fn random_n<const N: usize>() -> [u8; N] {
     b
 }
 
-pub fn wipe(b: &mut [u8]) {
-    unsafe { OPENSSL_cleanse(b.as_mut_ptr() as P, b.len()) }
-}
+pub fn wipe(b: &mut [u8]) { zeroize::Zeroize::zeroize(b); }
 
-pub fn sha256(d: &[u8]) -> [u8; 32] {
-    let mut o = [0; 32];
-    unsafe { SHA256(d.as_ptr(), d.len(), o.as_mut_ptr()) };
-    o
-}
+pub fn sha256(d: &[u8]) -> [u8; 32] { digest::digest(&digest::SHA256, d).as_ref().try_into().unwrap() }
+pub fn sha1(d: &[u8]) -> [u8; 20] { digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, d).as_ref().try_into().unwrap() }
 
-fn hmac(key: &[u8], d: &[u8]) -> [u8; 32] {
-    let mut o = [0; 32];
-    let k = if key.is_empty() { &[0u8; 1][..0] } else { key };
-    unsafe { HMAC(EVP_sha256(), k.as_ptr() as CP, k.len() as c_int, d.as_ptr(), d.len(), o.as_mut_ptr(), null_mut()) };
-    o
-}
+fn hmac(key: &[u8], d: &[u8]) -> [u8; 32] { mac::sign(&mac::Key::new(mac::HMAC_SHA256, key), d).as_ref().try_into().unwrap() }
 
-/// HKDF-SHA256 without a salt (as everywhere in Chriscord).
-pub fn hkdf<const N: usize>(ikm: &[u8], info: &[u8]) -> [u8; N] {
-    let prk = hmac(&[0; 32], ikm);
+/// HKDF-SHA256 without a salt (as almost everywhere in Chriscord).
+pub fn hkdf<const N: usize>(ikm: &[u8], info: &[u8]) -> [u8; N] { hkdf_salt(&[0; 32], ikm, info) }
+pub fn hkdf_salt<const N: usize>(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; N] {
+    let prk = hmac(salt, ikm);
     let (mut out, mut t, mut done, mut i) = ([0; N], vec![], 0, 1u8);
     while done < N {
         t.extend_from_slice(info);
@@ -110,45 +46,22 @@ pub fn hkdf<const N: usize>(ikm: &[u8], info: &[u8]) -> [u8; N] {
 pub enum Aead { Aes256Gcm, ChaCha20Poly1305 }
 
 impl Aead {
-    fn cipher(self) -> CP { unsafe { match self { Aead::Aes256Gcm => EVP_aes_256_gcm(), Aead::ChaCha20Poly1305 => EVP_chacha20_poly1305() } } }
-
+    fn key(self, key: &[u8; 32]) -> aead::LessSafeKey {
+        aead::LessSafeKey::new(aead::UnboundKey::new(match self { Aead::Aes256Gcm => &aead::AES_256_GCM, Aead::ChaCha20Poly1305 => &aead::CHACHA20_POLY1305 }, key).unwrap())
+    }
     /// ciphertext || 16-byte tag
     pub fn seal(self, key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], pt: &[u8]) -> Vec<u8> {
-        let mut out = vec![0u8; pt.len() + 16];
-        let mut n = 0;
-        unsafe {
-            let c = EVP_CIPHER_CTX_new();
-            let mut ok = EVP_EncryptInit_ex(c, self.cipher(), null_mut(), key.as_ptr(), nonce.as_ptr()) == 1;
-            if !aad.is_empty() { ok &= EVP_EncryptUpdate(c, null_mut(), &mut n, aad.as_ptr(), aad.len() as c_int) == 1; }
-            if !pt.is_empty() { ok &= EVP_EncryptUpdate(c, out.as_mut_ptr(), &mut n, pt.as_ptr(), pt.len() as c_int) == 1; }
-            ok &= EVP_EncryptFinal_ex(c, out.as_mut_ptr().add(pt.len()), &mut n) == 1;
-            ok &= EVP_CIPHER_CTX_ctrl(c, 0x10, 16, out.as_mut_ptr().add(pt.len()) as P) == 1;
-            EVP_CIPHER_CTX_free(c);
-            assert!(ok, "sealing failed"); // only if OpenSSL itself is broken
-        }
+        let mut out = Vec::with_capacity(pt.len() + 16);
+        out.extend_from_slice(pt);
+        self.key(key).seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(*nonce), aead::Aad::from(aad), &mut out).expect("sealing failed");
         out
     }
-
     /// None if it isn't exactly what was sealed.
     pub fn open(self, key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ct: &[u8]) -> Option<Vec<u8>> {
-        let len = ct.len().checked_sub(16)?;
-        let mut out = vec![0u8; len.max(1)];
-        let mut tag: [u8; 16] = ct[len..].try_into().ok()?;
-        let mut n = 0;
-        let ok = unsafe {
-            let c = EVP_CIPHER_CTX_new();
-            let mut ok = EVP_DecryptInit_ex(c, self.cipher(), null_mut(), key.as_ptr(), nonce.as_ptr()) == 1;
-            if !aad.is_empty() { ok &= EVP_DecryptUpdate(c, null_mut(), &mut n, aad.as_ptr(), aad.len() as c_int) == 1; }
-            if len > 0 { ok &= EVP_DecryptUpdate(c, out.as_mut_ptr(), &mut n, ct.as_ptr(), len as c_int) == 1; }
-            ok &= EVP_CIPHER_CTX_ctrl(c, 0x11, 16, tag.as_mut_ptr() as P) == 1;
-            let mut end = [0u8; 16];
-            ok &= EVP_DecryptFinal_ex(c, end.as_mut_ptr(), &mut n) == 1;
-            EVP_CIPHER_CTX_free(c);
-            ERR_clear_error();
-            ok
-        };
-        out.truncate(len);
-        ok.then_some(out)
+        let mut b = ct.to_vec();
+        let n = self.key(key).open_in_place(aead::Nonce::assume_unique_for_key(*nonce), aead::Aad::from(aad), &mut b).ok()?.len();
+        b.truncate(n);
+        Some(b)
     }
 }
 
@@ -192,68 +105,62 @@ pub fn xopen(key: &[u8; 32], aad: &[u8], blob: &[u8]) -> Option<Vec<u8>> {
 
 // ── Keys ─────────────────────────────────────────────────────────────────────
 
-struct PKey(P);
-impl Drop for PKey { fn drop(&mut self) { unsafe { EVP_PKEY_free(self.0) } } }
+// ── Signing and agreeing on keys ─────────────────────────────────────────────
 
-impl PKey {
-    fn private(t: c_int, k: &[u8; 32]) -> PKey {
-        let p = unsafe { EVP_PKEY_new_raw_private_key(t, null_mut(), k.as_ptr(), 32) };
-        assert!(!p.is_null());
-        PKey(p)
-    }
-    fn public(t: c_int, k: &[u8; 32]) -> Option<PKey> {
-        let p = unsafe { EVP_PKEY_new_raw_public_key(t, null_mut(), k.as_ptr(), 32) };
-        (!p.is_null()).then_some(PKey(p))
-    }
-    fn pub_bytes(&self) -> [u8; 32] {
-        let (mut o, mut n) = ([0; 32], 32);
-        unsafe { EVP_PKEY_get_raw_public_key(self.0, o.as_mut_ptr(), &mut n) };
-        o
-    }
-}
+fn ed(seed: &[u8; 32]) -> signature::Ed25519KeyPair { signature::Ed25519KeyPair::from_seed_unchecked(seed).expect("a 32-byte seed") }
+pub fn ed25519_public(seed: &[u8; 32]) -> [u8; 32] { ed(seed).public_key().as_ref().try_into().unwrap() }
+pub fn ed25519_sign(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] { ed(seed).sign(msg).as_ref().try_into().unwrap() }
+pub fn ed25519_verify(public: &[u8], msg: &[u8], sig: &[u8]) -> bool { public.len() == 32 && sig.len() == 64 && signature::UnparsedPublicKey::new(&signature::ED25519, public).verify(msg, sig).is_ok() }
 
-pub fn ed25519_public(seed: &[u8; 32]) -> [u8; 32] { PKey::private(ED25519, seed).pub_bytes() }
-
-pub fn ed25519_sign(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
-    let k = PKey::private(ED25519, seed);
-    let (mut s, mut n) = ([0u8; 64], 64usize);
-    let ok = unsafe {
-        let c = EVP_MD_CTX_new();
-        let ok = EVP_DigestSignInit(c, null_mut(), null(), null_mut(), k.0) == 1 && EVP_DigestSign(c, s.as_mut_ptr(), &mut n, msg.as_ptr(), msg.len()) == 1;
-        EVP_MD_CTX_free(c);
-        ok
-    };
-    assert!(ok && n == 64, "signing failed");
-    s
-}
-
-pub fn ed25519_verify(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
-    let (Ok(p), 64) = (public.try_into(), sig.len()) else { return false };
-    let Some(k) = PKey::public(ED25519, p) else { return false };
-    unsafe {
-        let c = EVP_MD_CTX_new();
-        let ok = EVP_DigestVerifyInit(c, null_mut(), null(), null_mut(), k.0) == 1
-            && EVP_DigestVerify(c, sig.as_ptr() as *const c_uchar, 64, msg.as_ptr(), msg.len()) == 1;
-        EVP_MD_CTX_free(c);
-        ERR_clear_error();
-        ok
-    }
-}
-
-pub fn x25519_public(k: &[u8; 32]) -> [u8; 32] { PKey::private(X25519, k).pub_bytes() }
-
+fn x(k: &[u8; 32]) -> agreement::PrivateKey { agreement::PrivateKey::from_private_key(&agreement::X25519, k).expect("a 32-byte key") }
+pub fn x25519_public(k: &[u8; 32]) -> [u8; 32] { x(k).compute_public_key().expect("a public key").as_ref().try_into().unwrap() }
 /// None for a peer key that gives an all-zero secret (as Go's X25519 refuses).
 pub fn x25519(k: &[u8; 32], peer: &[u8; 32]) -> Option<[u8; 32]> {
-    let (me, them) = (PKey::private(X25519, k), PKey::public(X25519, peer)?);
-    let (mut o, mut n) = ([0u8; 32], 32usize);
-    let ok = unsafe {
-        let c = EVP_PKEY_CTX_new(me.0, null_mut());
-        let ok = EVP_PKEY_derive_init(c) == 1 && EVP_PKEY_derive_set_peer(c, them.0) == 1 && EVP_PKEY_derive(c, o.as_mut_ptr(), &mut n) == 1;
-        EVP_PKEY_CTX_free(c);
-        ERR_clear_error();
-        ok
-    };
-    (ok && n == 32 && o != [0; 32]).then_some(o)
+    let o = agreement::agree(&x(k), agreement::UnparsedPublicKey::new(&agreement::X25519, peer), (), |s| <[u8; 32]>::try_from(s).map_err(|_| ())).ok()?;
+    (o != [0; 32]).then_some(o)
+}
+
+pub mod argon2 {
+    /// Argon2id, filling all of `out`. The settings have been checked already.
+    pub fn argon2id(pass: &[u8], salt: &[u8], time: u32, mem_kib: u32, lanes: u32, out: &mut [u8]) {
+        use ::argon2::{Algorithm, Argon2, Params, Version};
+        let p = Params::new(mem_kib, time, lanes, Some(out.len())).expect("checked settings");
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, p).hash_password_into(pass, salt, out).expect("enough memory");
+    }
+}
+
+/// ML-KEM-768 (FIPS 203): the quantum-safe half of key boxes and lanes.
+pub mod mlkem {
+    use ml_kem::{kem::{Decapsulate, KeyExport}, ml_kem_768 as k};
+    pub const EK_LEN: usize = 1184;
+    pub const CT_LEN: usize = 1088;
+    pub struct Ek { pub bytes: [u8; EK_LEN], key: k::EncapsulationKey }
+    impl Ek {
+        pub fn new(b: &[u8]) -> Option<Ek> { Some(Ek { key: k::EncapsulationKey::new(b.try_into().ok()?).ok()?, bytes: b.try_into().ok()? }) }
+        /// (the secret, what to send)
+        pub fn encapsulate(&self) -> ([u8; 32], Vec<u8>) { self.encapsulate_with(&super::random_n()) }
+        pub fn encapsulate_with(&self, m: &[u8; 32]) -> ([u8; 32], Vec<u8>) { let (c, s) = self.key.encapsulate_deterministic(&(*m).into()); (s.into(), c.to_vec()) }
+    }
+    pub struct Dk { pub ek: Ek, key: k::DecapsulationKey }
+    impl Dk {
+        pub fn from_seed(seed: &[u8; 64]) -> Dk { let key = k::DecapsulationKey::from_seed((*seed).into()); Dk { ek: Ek::new(&key.encapsulation_key().to_bytes()).expect("its own key"), key } }
+        pub fn decapsulate(&self, ct: &[u8]) -> Option<[u8; 32]> { let c: &k::Ciphertext = ct.try_into().ok()?; Some(self.key.decapsulate(c).into()) }
+    }
+}
+
+/// ML-DSA-65 (FIPS 204): the quantum-safe half of signatures.
+pub mod mldsa {
+    use ml_dsa::{signature::Keypair, MlDsa65, Signature, SigningKey, VerifyingKey};
+    pub const PK_LEN: usize = 1952;
+    pub struct Sk { pub pk: Vec<u8>, key: SigningKey<MlDsa65> }
+    impl Sk {
+        pub fn from_seed(seed: &[u8; 32]) -> Sk { let key = SigningKey::<MlDsa65>::from_seed(&(*seed).into()); Sk { pk: key.verifying_key().encode().to_vec(), key } }
+        pub fn sign(&self, ctx: &[u8], msg: &[u8]) -> Vec<u8> { self.key.expanded_key().sign_deterministic(msg, ctx).expect("a short context").encode().to_vec() }
+    }
+    pub fn verify(pk: &[u8], ctx: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+        let (Ok(p), Ok(s)) = (pk.try_into(), sig.try_into()) else { return false };
+        Signature::<MlDsa65>::decode(s).is_some_and(|s| VerifyingKey::<MlDsa65>::decode(p).verify_with_context(msg, ctx, &s))
+    }
 }
 
 #[cfg(test)]

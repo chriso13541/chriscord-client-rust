@@ -1,0 +1,96 @@
+package main
+
+// The Go client's own account code (cloud.go and what it needs), run from a
+// command line: link, signin and recover, against CHRISCORD_CLOUD.
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+)
+
+type App struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	account *Account
+	servers []SavedServer
+	cloud   *cloudClient
+}
+
+func (a *App) sendPfpInfo(int64)     {}
+func (a *App) sendProfileInfo(int64) {}
+
+type noLog struct{}
+
+func (noLog) Seq() int64              { return 0 }
+func (noLog) Problem() string         { return "" }
+func (noLog) sync(s string, now bool) {}
+
+type keyCheck struct{ log noLog }
+
+func newKeyCheck(c *cloudClient) *keyCheck { return &keyCheck{} }
+func (k *keyCheck) server() string         { return "" }
+func forgetRemembered(slug string)         {}
+
+const clientSettingsFile = "client-settings.json"
+
+func check(err error) {
+	if err != nil {
+		fmt.Println("error", err)
+		os.Exit(1)
+	}
+}
+
+func main() {
+	a := &App{}
+	a.cloud = newCloudClient(a)
+	theCloud = a.cloud
+	arg := os.Args[1:]
+	show := func(acct *Account) {
+		dir := accountsDir() + "/" + acct.Slug
+		set, _ := os.ReadFile(dir + "/" + clientSettingsFile)
+		sv, _ := json.Marshal(loadServers())
+		m, _ := os.ReadFile(dir + "/account.json")
+		fmt.Printf("account %s %s\nsettings %s\nservers %s\nmeta %s\n", hex.EncodeToString(acct.PublicKey), hex.EncodeToString(acct.PrivateKey.Seed()), compact(set), sv, compact(m))
+	}
+	switch arg[0] {
+	case "link": // passphrase, username, email, password
+		acct, err := CreateAccount(arg[2], arg[1], "")
+		check(err)
+		a.account = acct
+		a.servers = []SavedServer{{Domain: "go.example.com", ServerKey: "k", DisplayName: "From Go"}}
+		saveServers(a.servers)
+		check(os.WriteFile(accountsDir()+"/"+acct.Slug+"/"+clientSettingsFile, []byte(`{"spellcheck":false,"notes":{"a":[1,2.50,"<&>"]}}`), 0600))
+		k, err := a.cloud.Link(arg[2], arg[3], arg[4])
+		check(err)
+		check(a.cloud.Sync())
+		fmt.Println("recovery", k)
+		show(acct)
+	case "signin":
+		acct, err := a.cloud.SignIn(arg[1], arg[2])
+		check(err)
+		a.account = acct
+		check(a.cloud.Sync())
+		show(acct)
+	case "recover":
+		acct, k, err := a.cloud.Recover(arg[1], arg[2], arg[3])
+		check(err)
+		fmt.Println("recovery", k)
+		a.account = acct
+		show(acct)
+	}
+	time.Sleep(50 * time.Millisecond)
+}
+
+func compact(b []byte) string {
+	var v interface{}
+	if json.Unmarshal(b, &v) != nil {
+		return "{}"
+	}
+	o, _ := json.Marshal(v)
+	return string(o)
+}

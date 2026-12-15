@@ -1,0 +1,219 @@
+//! The window, the same on every system: winit opens it and says what the
+//! mouse and keyboard do, softbuffer puts a finished picture in it. Neither
+//! needs a graphics card. It gives the app input as `Input`; everything that
+//! depends on the platform is in this file.
+//!
+//! The window has no frame from the system: the app draws its own title bar,
+//! and asks the system to do the moving and resizing.
+//!
+//! On Linux it's an X11 window (through XWayland on Wayland desktops), where
+//! files can be dropped on it; CHRISCORD_WAYLAND=1 has it speak Wayland
+//! itself when built with the `wayland` feature.
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey, PhysicalKey};
+use winit::platform::pump_events::EventLoopExtPumpEvents;
+use winit::window::{CursorIcon, ResizeDirection, UserAttentionType, WindowId};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum K { Enter, Back, Del, Left, Right, Up, Down, Home, End, PageUp, PageDown, Esc, Tab, Char(char) }
+/// `ctrl` is ⌘ on a Mac.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Mods { pub ctrl: bool, pub shift: bool, pub alt: bool }
+
+#[derive(Debug)]
+pub enum Input {
+    Redraw, Resized, Move(f64, f64), Leave, Down(f64, f64, u32, Mods), Up(f64, f64),
+    /// How far, in the app's own pixels; whether it's from a wheel with
+    /// notches (which is smoothed) or a touchpad (which is smooth already).
+    Scroll(f64, bool, Mods),
+    Key(K, Mods), Text(String), Paste(String), PasteImage(Vec<u8>, &'static str), Files(Vec<PathBuf>), DragOver(bool),
+    /// While `raw` is on: a key or mouse button by the name browsers give it, and whether it went down.
+    Raw(String, bool),
+    Focus(bool), Maximised(bool), Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cursor { Arrow, Hand, Text, EdgeX, EdgeY, Corner }
+
+type Pane = softbuffer::Surface<Rc<winit::window::Window>, Rc<winit::window::Window>>;
+
+pub struct Window {
+    ev: Option<EventLoop<()>>, win: Rc<winit::window::Window>, pane: Pane, clip: Option<arboard::Clipboard>,
+    pub pw: i32, pub ph: i32, pub dpi: f64, cursor: Cursor, pub maximised: bool, pub raw: bool,
+    mods: Mods, at: (f64, f64), out: Vec<Input>, dropped: Vec<PathBuf>,
+    /// What's in the window now, to send only what's changed.
+    shown: Vec<u32>,
+}
+
+/// Wakes the window from another thread.
+#[derive(Clone)]
+pub struct Wake(Arc<EventLoopProxy<()>>);
+impl Wake { pub fn wake(&self) { let _ = self.0.send_event(()); } }
+
+struct Opening { size: (i32, i32), got: Option<Result<(Rc<winit::window::Window>, Pane), String>> }
+impl ApplicationHandler for Opening {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.got.is_some() { return; }
+        let icon = super::gfx::Image::decode(include_bytes!("../../assets/icon.png"), 128.0).and_then(|i| winit::window::Icon::from_rgba(i.rgba(), i.w as u32, i.h as u32).ok());
+        let a = winit::window::Window::default_attributes().with_title("Chriscord Rust").with_decorations(false).with_window_icon(icon)
+            .with_inner_size(winit::dpi::LogicalSize::new(self.size.0, self.size.1)).with_min_inner_size(winit::dpi::LogicalSize::new(700, 420)).with_visible(false);
+        #[cfg(target_os = "linux")]
+        let a = { use winit::platform::x11::WindowAttributesExtX11; a.with_name("Chriscord-rust", "chriscord-rust") };
+        #[cfg(windows)]
+        let a = { use winit::platform::windows::WindowAttributesExtWindows; a.with_undecorated_shadow(true) };
+        self.got = Some((|| {
+            let w = Rc::new(el.create_window(a).map_err(|e| e.to_string())?);
+            let c = softbuffer::Context::new(w.clone()).map_err(|e| e.to_string())?;
+            let p = softbuffer::Surface::new(&c, w.clone()).map_err(|e| e.to_string())?;
+            w.set_visible(true);
+            w.set_ime_allowed(true);
+            Ok((w, p))
+        })());
+    }
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+}
+
+impl Window {
+    pub fn open(w: i32, h: i32) -> Result<Window, String> {
+        let mut b = EventLoop::builder();
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_some() && std::env::var_os("CHRISCORD_WAYLAND").is_none() { use winit::platform::x11::EventLoopBuilderExtX11; b.with_x11(); }
+        let mut ev = b.build().map_err(|e| format!("couldn't open a window: {e}"))?;
+        let mut o = Opening { size: (w, h), got: None };
+        for _ in 0..200 { ev.pump_app_events(Some(Duration::from_millis(10)), &mut o); if o.got.is_some() { break; } }
+        let (win, pane) = o.got.unwrap_or(Err("the desktop didn't answer".into())).map_err(|e| format!("couldn't open a window: {e}"))?;
+        let s = win.inner_size();
+        Ok(Window { pw: s.width.max(1) as i32, ph: s.height.max(1) as i32, dpi: win.scale_factor(), maximised: win.is_maximized(), ev: Some(ev), win, pane, clip: None, cursor: Cursor::Arrow, raw: false, mods: Mods::default(), at: (-1.0, -1.0), out: vec![], dropped: vec![], shown: vec![] })
+    }
+    pub fn waker(&self) -> Wake { Wake(Arc::new(self.ev.as_ref().unwrap().create_proxy())) }
+
+    pub fn title(&mut self, t: &str) { self.win.set_title(t); }
+
+    /// Shows a finished frame: only the rows that differ are sent.
+    pub fn present(&mut self, px: &[u32]) {
+        let (w, h) = (self.pw as usize, self.ph as usize);
+        if px.len() != w * h { return; }
+        let same = self.shown.len() == px.len();
+        let first = if same { (0..h).find(|y| self.shown[y * w..(y + 1) * w] != px[y * w..(y + 1) * w]) } else { Some(0) };
+        let Some(a) = first else { return };
+        let b = if same { (a..h).rev().find(|y| self.shown[y * w..(y + 1) * w] != px[y * w..(y + 1) * w]).unwrap_or(a) + 1 } else { h };
+        if !same && self.pane.resize(NonZeroU32::new(w as u32).unwrap(), NonZeroU32::new(h as u32).unwrap()).is_err() { return; }
+        let Ok(mut buf) = self.pane.buffer_mut() else { return };
+        // An older buffer is behind by more than this frame's changes.
+        let (a, b) = if buf.age() == 1 { (a, b) } else { (0, h) };
+        for (d, s) in buf[a * w..b * w].iter_mut().zip(&px[a * w..b * w]) { *d = s & 0xffffff; }
+        let r = softbuffer::Rect { x: 0, y: a as u32, width: NonZeroU32::new(w as u32).unwrap(), height: NonZeroU32::new((b - a) as u32).unwrap() };
+        self.win.pre_present_notify();
+        if buf.present_with_damage(&[r]).is_err() { self.shown.clear(); return; }
+        if same { self.shown[a * w..b * w].copy_from_slice(&px[a * w..b * w]); } else { self.shown = px.to_vec(); }
+    }
+
+    /// How long this screen shows a frame, in ms.
+    pub fn frame_ms(&self) -> i32 { self.win.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(16, |r| (1_000_000 / r.clamp(24_000, 250_000)) as i32) }
+    pub fn set_cursor(&mut self, c: Cursor) {
+        if c == self.cursor { return; }
+        self.cursor = c;
+        self.win.set_cursor(match c { Cursor::Arrow => CursorIcon::Default, Cursor::Hand => CursorIcon::Pointer, Cursor::Text => CursorIcon::Text, Cursor::EdgeX => CursorIcon::EwResize, Cursor::EdgeY => CursorIcon::NsResize, Cursor::Corner => CursorIcon::NwseResize });
+    }
+    /// Hands a drag to the system: 8 moves, 0–7 resize from an edge
+    /// (clockwise from the top left).
+    pub fn drag(&self, dir: i64) {
+        use ResizeDirection::*;
+        let _ = if dir == 8 { self.win.drag_window() } else { self.win.drag_resize_window([NorthWest, North, NorthEast, East, SouthEast, South, SouthWest, West][dir as usize & 7]) };
+    }
+    pub fn minimise(&self) { self.win.set_minimized(true); }
+    pub fn toggle_max(&self) { self.win.set_maximized(!self.win.is_maximized()); }
+    pub fn attention(&self) { self.win.request_user_attention(Some(UserAttentionType::Informational)); }
+    /// Where what's being typed goes, for input methods to put their list by.
+    pub fn typing_at(&self, x: f64, y: f64, h: f64) { self.win.set_ime_cursor_area(winit::dpi::PhysicalPosition::new(x, y), winit::dpi::PhysicalSize::new(1.0, h)); }
+
+    // ── The clipboard ────────────────────────────────────────────────────────
+
+    fn clip(&mut self) -> Option<&mut arboard::Clipboard> { if self.clip.is_none() { self.clip = arboard::Clipboard::new().ok(); } self.clip.as_mut() }
+    pub fn copy(&mut self, s: &str) { if let Some(c) = self.clip() { let _ = c.set_text(s); } }
+    pub fn copy_picture(&mut self, i: &super::gfx::Image) { let d = arboard::ImageData { width: i.w as usize, height: i.h as usize, bytes: i.rgba().into() }; if let Some(c) = self.clip() { let _ = c.set_image(d); } }
+    /// What's on the clipboard, as Paste, PasteImage or Files. Copied files
+    /// come as text too, and cells from a spreadsheet as a picture too.
+    pub fn ask_paste(&mut self) {
+        let Some(c) = self.clip() else { return };
+        let got = if let Some(f) = c.get().file_list().ok().filter(|f| !f.is_empty()) { Input::Files(f) }
+            else if let Some(t) = c.get_text().ok().filter(|t| !t.is_empty()) { Input::Paste(t) }
+            else if let Ok(i) = c.get_image() { Input::PasteImage(super::gfx::Image::from_rgba(&i.bytes, i.width, i.height).png(), "image/png") }
+            else { return };
+        self.out.push(got);
+    }
+
+    /// Waits for input (or being woken, or `ms`), then gives all there is.
+    pub fn wait(&mut self, ms: i32) -> Vec<Input> {
+        let mut ev = self.ev.take().unwrap();
+        let d = if !self.out.is_empty() { Some(Duration::ZERO) } else if ms < 0 { None } else { Some(Duration::from_millis(ms as u64)) };
+        if let winit::platform::pump_events::PumpStatus::Exit(_) = ev.pump_app_events(d, self) { self.out.push(Input::Close); }
+        self.ev = Some(ev);
+        if !self.dropped.is_empty() { self.out.push(Input::DragOver(false)); let f = std::mem::take(&mut self.dropped); self.out.push(Input::Files(f)); }
+        std::mem::take(&mut self.out)
+    }
+}
+
+impl ApplicationHandler for Window {
+    fn resumed(&mut self, _: &ActiveEventLoop) {}
+    fn new_events(&mut self, el: &ActiveEventLoop, _: StartCause) { el.set_control_flow(ControlFlow::Wait); }
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+        match e {
+            WindowEvent::CloseRequested => self.out.push(Input::Close),
+            WindowEvent::RedrawRequested => { self.shown.clear(); self.out.push(Input::Redraw); }
+            WindowEvent::Resized(s) => {
+                if (s.width as i32, s.height as i32) != (self.pw, self.ph) && s.width > 0 && s.height > 0 { (self.pw, self.ph) = (s.width as i32, s.height as i32); self.out.push(Input::Resized); }
+                let m = self.win.is_maximized();
+                if m != self.maximised { self.maximised = m; self.out.push(Input::Maximised(m)); }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => { self.dpi = scale_factor; self.out.push(Input::Resized); }
+            WindowEvent::Focused(f) => self.out.push(Input::Focus(f)),
+            WindowEvent::ModifiersChanged(m) => { let s = m.state(); self.mods = Mods { ctrl: if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() }, shift: s.shift_key(), alt: s.alt_key() }; }
+            WindowEvent::CursorMoved { position: p, .. } => { self.at = (p.x, p.y); if let Some(Input::Move(..)) = self.out.last() { self.out.pop(); } self.out.push(Input::Move(p.x, p.y)); }
+            WindowEvent::CursorLeft { .. } => self.out.push(Input::Leave),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let down = state == ElementState::Pressed;
+                let (x, y) = self.at;
+                let n = match button { MouseButton::Left => 1, MouseButton::Middle => 2, MouseButton::Right => 3, MouseButton::Back => 8, MouseButton::Forward => 9, MouseButton::Other(n) => n as u32 + 8 };
+                if self.raw && n != 1 && n != 3 { self.out.push(Input::Raw(match n { 2 => "Mouse3", 8 => "Mouse4", _ => "Mouse5" }.into(), down)); }
+                else if down { self.out.push(Input::Down(x, y, n, self.mods)); } else if n == 1 { self.out.push(Input::Up(x, y)); }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (d, notch) = match delta { MouseScrollDelta::LineDelta(_, y) => (y as f64 * 80.0, true), MouseScrollDelta::PixelDelta(p) => (p.y / self.dpi, false) };
+                if d != 0.0 { self.out.push(Input::Scroll(d, notch, self.mods)); }
+            }
+            WindowEvent::Ime(Ime::Commit(t)) => self.out.push(Input::Text(t)),
+            WindowEvent::HoveredFile(_) => self.out.push(Input::DragOver(true)),
+            WindowEvent::HoveredFileCancelled => self.out.push(Input::DragOver(false)),
+            WindowEvent::DroppedFile(p) => self.dropped.push(p),
+            WindowEvent::KeyboardInput { event: k, is_synthetic: false, .. } => {
+                let down = k.state == ElementState::Pressed;
+                if self.raw { if !k.repeat { if let PhysicalKey::Code(c) = k.physical_key { self.out.push(Input::Raw(code_name(&format!("{c:?}")), down)); } } return; }
+                if !down { return; }
+                let m = self.mods;
+                use NamedKey as N;
+                let key = match &k.logical_key {
+                    Key::Named(n) => match n { N::Enter => Some(K::Enter), N::Backspace => Some(K::Back), N::Delete => Some(K::Del), N::ArrowLeft => Some(K::Left), N::ArrowRight => Some(K::Right), N::ArrowUp => Some(K::Up), N::ArrowDown => Some(K::Down), N::Home => Some(K::Home), N::End => Some(K::End), N::PageUp => Some(K::PageUp), N::PageDown => Some(K::PageDown), N::Escape => Some(K::Esc), N::Tab => Some(K::Tab), _ => None },
+                    Key::Character(c) if m.ctrl && !m.alt => c.chars().next().map(|c| K::Char(c.to_ascii_lowercase())),
+                    _ => None,
+                };
+                if let Some(key) = key { return self.out.push(Input::Key(key, m)); }
+                // (AltGr types things: it's only Ctrl or Alt alone that don't.)
+                if let Some(t) = k.text.filter(|_| m.ctrl == m.alt) { let t: String = t.chars().filter(|c| !c.is_control()).collect(); if !t.is_empty() { self.out.push(Input::Text(t)); } }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// winit's names for keys are the ones browsers use (KeyboardEvent.code),
+/// which is how keybinds are kept — all but these.
+fn code_name(n: &str) -> String { match n { "SuperLeft" => "MetaLeft", "SuperRight" => "MetaRight", n => n }.into() }

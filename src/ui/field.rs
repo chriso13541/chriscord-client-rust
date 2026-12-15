@@ -1,19 +1,19 @@
 //! A text box: what's in it, the caret and selection, and the usual keys.
 
 use super::gfx::*;
-use super::x11::{Mods, K};
+use super::win::{Mods, K};
 use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Default)]
-pub struct Field { pub text: String, cur: usize, anchor: usize, pub secret: bool, pub multi: bool, /** Misspelled words. */ pub wrong: Vec<std::ops::Range<usize>>, /** At most this many characters (0: any). */ pub most: usize, scroll: Cell<f64>, drawn: Cell<(f64, f64)>, layout: std::cell::RefCell<Option<Rc<Layout>>> }
+pub struct Field { pub text: String, cur: usize, anchor: usize, pub secret: bool, pub multi: bool, /** Misspelled words. */ pub wrong: Vec<std::ops::Range<usize>>, /** How parts of it are coloured (a command, a search's filters). */ pub paint: Marks, /** At most this many characters (0: any). */ pub most: usize, scroll: Cell<f64>, drawn: Cell<(f64, f64)>, layout: std::cell::RefCell<Option<Rc<Layout>>> }
 
 pub enum Did { Nothing, Moved, Changed, Copy(String), Cut(String), Paste }
 
 impl Field {
     pub fn new(secret: bool, multi: bool) -> Field { Field { secret, multi, ..Default::default() } }
     pub fn set(&mut self, t: &str) { self.text = t.into(); self.cur = t.len(); self.anchor = self.cur; }
-    pub fn take(&mut self) -> String { (self.cur, self.anchor) = (0, 0); std::mem::take(&mut self.text) }
+    pub fn take(&mut self) -> String { (self.cur, self.anchor) = (0, 0); self.paint.clear(); std::mem::take(&mut self.text) }
     /// The character before the caret.
     pub fn before(&self) -> Option<char> { self.text[..self.sel().start].chars().next_back() }
     pub fn selected(&self) -> bool { self.cur != self.anchor }
@@ -95,6 +95,7 @@ impl Field {
         let sel = self.to_shown(self.sel().start)..self.to_shown(self.sel().end);
         let mut marks = if self.multi { super::chat::emoji_marks(&t, s.size) } else { vec![] };
         for r in self.wrong.iter().filter(|r| t.get((*r).clone()).is_some()) { marks.push((r.clone(), Mark::Wrong)); marks.push((r.clone(), Mark::Line(super::RED))); }
+        marks.extend(self.paint.iter().filter(|m| t.get(m.0.clone()).is_some()).cloned());
         if focus && !sel.is_empty() { marks.push((sel, Mark::Back(rgb(0x4e5d94)))); }
         let s = if self.multi { s.wrap(a.w, line) } else { s };
         let l = g.layout(&t, s, &marks);

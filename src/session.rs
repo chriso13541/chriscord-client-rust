@@ -14,9 +14,11 @@ use crate::net::{self, http::Http, tls, ws, Kind, NetErr};
 use crate::pins::{self, Pins};
 use crate::roster::{self, Entry, Op, Roster};
 use crate::util::{self, b64, hex, now, parse_time, pct, unhex, unhex_n, Res};
-use crate::{bots, cloud, jobj, log, prefs, video};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::AtomicBool;
+use crate::lanes::{Came, Lanes, Listed};
+use crate::search::{Query, Want};
+use crate::{bots, cloud, jobj, log, prefs, preview, remember, video};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,8 +28,19 @@ pub const HISTORY_PAGE: usize = 50;
 // ── What goes back and forth ─────────────────────────────────────────────────
 
 pub enum Cmd {
-    Unlock { slug: String, pass: String },
-    Create { name: String, pass: String },
+    Unlock { slug: String, pass: String, keep: bool },
+    Create { name: String, pass: String, keep: bool },
+    /// Brings an account in from its key (a file or a folder).
+    Import { from: std::path::PathBuf, pass: String, keep: bool },
+    /// Signing in with an online account: with its password, or its recovery
+    /// key and a new one. `stop` gives up waiting for the email.
+    Online_ { user: String, pass: String, recovery: String, keep: bool, stop: Arc<AtomicBool> },
+    SignedIn(Box<Res<Identity>>, bool),
+    /// Puts this account online: answered with Ev::Recovery.
+    GoOnline { name: String, email: String, pass: String },
+    /// Something that's synced has changed (or just sync).
+    Sync,
+    Synced(Res<cloud::Took>),
     LogOut,
     Connect { domain: String, key: String },
     Disconnect,
@@ -37,6 +50,8 @@ pub enum Cmd {
     /// Files are descriptions from Ev::Uploaded. Answered with Sent or
     /// SendFailed, with the same tag.
     Send { tag: u64, board: String, text: String, reply: String, files: Vec<Json> },
+    /// A link preview for a message that's waiting for one.
+    Previewed(u64, Option<Json>),
     Upload { id: u64, name: String, src: Source, stop: Arc<AtomicBool> },
     Edit { id: String, board: String, text: String },
     Delete(String),
@@ -45,7 +60,29 @@ pub enum Cmd {
     Presence(String),
     Picture(String),
     EmojiPicture(String),
-    File { id: String, meta: Att, save: bool },
+    File { id: String, meta: Att },
+    /// Downloads a file: told about with Ev::Download.
+    Save { id: u64, meta: Att, stop: Arc<AtomicBool> },
+    /// Messages either side of one, the ones pinned, and the next ones.
+    Around { board: String, id: String },
+    Pins(String),
+    /// Finds messages; each Ev::Found is a step, until there are `want`
+    /// more or it's been through everything.
+    Search { q: Query, want: usize },
+    SearchMore(usize),
+    SearchStop,
+    SearchPage(u64, Result<Json, String>),
+    /// Plugins: a command typed, a click in a panel, blocking one.
+    Command { plugin: String, command: String, args: Json, board: String },
+    Click { plugin: String, action: String, value: String, board: String },
+    Block(String, bool),
+    /// What's known of the key behind someone: Ev::Identity.
+    Who(String),
+    /// Your own status line: (text, emoji, when it ends or "").
+    Custom(String, String, String),
+    Sticker(String),
+    /// A picture from the web, for a link to one.
+    Web(String),
     Ws(u64, ws::Event),
     /// A request to the server as you: answered with Ev::Answer, with the
     /// same `what` and `note`.
@@ -101,6 +138,25 @@ pub enum Ev {
     /// Something about the server's member list the person should know ("" = fine).
     Warning(String),
     Answer { what: &'static str, note: String, got: Res<Json> },
+    /// An email has gone to (partly hidden) this address, to confirm a
+    /// sign-in on a new computer.
+    Waiting(String),
+    /// The recovery key, to be shown once.
+    Recovery(Res<String>),
+    /// The account was synced: what changed here.
+    Synced(Res<cloud::Took>),
+    Around { board: String, id: String, msgs: Vec<Msg> },
+    Pins { board: String, msgs: Vec<Msg> },
+    Found(Found),
+    Plugins(Json),
+    /// A plugin's answer, just for you: (plugin, channel, text, an error).
+    Reply(String, String, String, bool),
+    Notice(Notice),
+    Stickers(Vec<Emoji>),
+    StickerPicture(String, Vec<u8>),
+    Web(String, Vec<u8>),
+    Identity(String, Json),
+    Download { id: u64, state: Load },
     Blob { what: &'static str, note: String, data: Vec<u8> },
     Game(String),
     /// A video being made playable: its file, how far.
@@ -112,7 +168,20 @@ pub enum Ev {
     Slug(String),
 }
 
-/// One of the server's own emoji.
+/// How a search is going.
+#[derive(Default)]
+pub struct Found { pub no: u64, pub msgs: Vec<Msg>, pub searched: usize, /** How many there are to go through (-1: the server can't say). */ pub total: i64, /** When the oldest so far was sent. */ pub oldest: i64, /** Whether it's still going, and whether that was everything. */ pub busy: bool, pub done: bool, pub problem: String }
+/// Something a plugin said to a whole channel.
+#[derive(Clone, Debug)]
+pub struct Notice { pub plugin: String, pub board: String, pub id: String, pub text: String, pub at: i64 }
+/// Where a download's got to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Load { Place(std::path::PathBuf), Got(u64, u64), Done, Failed(String), /** You closed the window that asks where. */ Dropped }
+/// A link's preview, from inside the message that has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preview { pub url: String, pub title: String, pub desc: String, pub site: String, pub kind: String, pub image: Option<Arc<Vec<u8>>> }
+
+/// One of the server's own emoji (or stickers).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Emoji { pub id: String, pub name: String, pub animated: bool, pub hidden: bool }
 
@@ -138,10 +207,11 @@ pub struct Msg {
     /// "bot" or "plugin", by the signed member list.
     pub author_kind: String,
     pub unverified: bool, pub imported_name: String,
+    pub preview: Option<Preview>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Person { pub user: String, pub nick: String, /** The nickname set on this server, if any. */ pub server_nick: String, pub online: bool, pub idle: bool, pub mobile: bool, pub line: String, pub bot: bool }
+pub struct Person { pub user: String, pub nick: String, /** The nickname set on this server, if any. */ pub server_nick: String, pub online: bool, pub idle: bool, pub mobile: bool, /** What they're doing: custom status (and its emoji), or the game. */ pub line: String, pub emoji: String, pub game: String, pub since: String, pub bot: bool }
 #[derive(Clone, Debug, Default)]
 pub struct People { pub list: Vec<Person>, pub owner: String }
 
@@ -197,7 +267,17 @@ struct Live {
     tick_at: Instant,
     retry: u32,
     back_at: Option<Instant>,
+    lanes: Lanes,
+    plugins_at: Option<Instant>,
+    search: Option<Hunt>,
+    web: String,
 }
+
+/// A search under way.
+struct Hunt { no: u64, want: Want, filters: String, ask: Sender<String>, cursor: String, goal: usize, found: usize, searched: usize, total: i64, oldest: i64, stopped: bool, done: bool, asking: bool }
+
+/// A message waiting its turn behind one whose link is being looked at.
+struct Queued { tag: u64, /** The window's own number for it. */ ui: u64, board: String, text: String, reply: String, files: Vec<Json>, preview: Option<Option<Json>>, until: Instant }
 
 pub struct Core {
     rx: Receiver<Cmd>,
@@ -210,11 +290,46 @@ pub struct Core {
     /// What you're playing, and since when.
     game: (String, String),
     next_no: u64,
+    queue: VecDeque<Queued>,
+    sync_at: Option<Instant>,
+    syncing: bool,
+    /// People whose key has changed while this has been running.
+    changed: HashSet<(String, String)>,
+}
+
+/// An invite link, taken apart: https://server/invite/CODE, and after a "#"
+/// (so it never reaches a server) the member list's secret and the server's
+/// certificate.
+#[derive(Debug, PartialEq, Default, Clone)]
+pub struct Invite { pub base: String, pub code: String, pub secret: String, pub cert: String }
+pub fn invite(t: &str) -> Option<Invite> {
+    let t = t.trim();
+    let head = t.get(..8).filter(|h| h.eq_ignore_ascii_case("https://")).map(|_| 8).or(t.get(..7).filter(|h| h.eq_ignore_ascii_case("http://")).map(|_| 7))?;
+    let (host, rest) = t[head..].split_once('/')?;
+    let (code, after) = rest.strip_prefix("invite/")?.split_once('#').unwrap_or((rest.strip_prefix("invite/")?, ""));
+    let code = code.trim_end_matches('/');
+    if host.is_empty() || host.contains(char::is_whitespace) || !(6..=32).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_alphanumeric()) { return None; }
+    let mut i = Invite { base: format!("{}{host}", &t[..head]), code: code.into(), ..Default::default() };
+    for kv in after.split('&').filter(|x| !x.is_empty()) {
+        let (k, v) = kv.split_once('=')?;
+        if v.len() != 43 || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return None; }
+        match k { "k" | "K" => i.secret = v.into(), "c" | "C" => i.cert = v.into(), _ => return None }
+    }
+    Some(i)
+}
+#[cfg(test)]
+#[test]
+fn invite_links() {
+    let k = "a".repeat(42) + "_";
+    let i = invite(&format!(" https://Chat.example.com:7070/invite/AbCd1234/#k={k}&c={k} ")).unwrap();
+    assert_eq!((i.base.as_str(), i.code.as_str(), &i.secret, &i.cert), ("https://Chat.example.com:7070", "AbCd1234", &k, &k));
+    assert!(invite("https://a/invite/abcdef").is_some_and(|i| i.secret.is_empty()));
+    for t in ["https://a/invite/abc", "https://a/invites/abcdef", "ftp://a/invite/abcdef", "https://a/invite/abcdef#k=short", "a.example.com", "https:///invite/abcdef", "é"] { assert!(invite(t).is_none(), "{t}"); }
 }
 
 pub fn start(ui: Box<dyn Fn(Ev) + Send>) -> Sender<Cmd> {
     let (tx, rx) = channel();
-    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0 };
+    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new() };
     std::thread::Builder::new().name("core".into()).spawn(move || core.run()).expect("no thread");
     tx
 }
@@ -229,9 +344,14 @@ impl Core {
 
     fn run(&mut self) {
         self.accounts();
+        if let Some(s) = account::active() { match remember::load(&s) {
+            Ok(id) => self.signed_in(Ok(id), true),
+            Err(remember::No::Later(w)) => self.ui(Ev::Toast(format!("You're asked for your passphrase this once: {w}"))),
+            Err(_) => {}
+        } }
         loop {
-            let wait = self.live.as_ref().and_then(|l| [l.share_at, l.list_at, l.people_at, l.back_at, Some(l.tick_at), Some(l.presence_at)].into_iter().flatten().min())
-                .map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
+            let live = self.live.as_ref().and_then(|l| [l.share_at, l.list_at, l.people_at, l.back_at, l.plugins_at, Some(l.tick_at), Some(l.presence_at)].into_iter().flatten().min());
+            let wait = [live, self.sync_at, self.queue.front().map(|q| q.until)].into_iter().flatten().min().map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
             match self.rx.recv_timeout(wait) {
                 Ok(c) => self.cmd(c),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -243,15 +363,55 @@ impl Core {
 
     fn cmd(&mut self, c: Cmd) {
         match c {
-            Cmd::Unlock { slug, pass } => { let r = account::unlock(&slug, &pass); self.signed_in(r) }
-            Cmd::Create { name, pass } => { let r = account::create(&name, &pass); self.signed_in(r) }
-            Cmd::LogOut => { self.live = None; self.id = None; self.ui(Ev::LoggedOut); self.accounts(); }
+            Cmd::Unlock { slug, pass, keep } => { let r = account::unlock(&slug, &pass); self.signed_in(r, keep) }
+            Cmd::Import { from, pass, keep } => { let r = account::import(&from, &pass); if r.is_ok() { self.accounts(); } self.signed_in(r, keep) }
+            Cmd::Create { name, pass, keep } => { let r = account::create(&name, &pass); self.signed_in(r, keep) }
+            Cmd::Online_ { user, pass, recovery, keep, stop } => {
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let r = if recovery.is_empty() { cloud::sign_in(&user, &pass, &|e| emit(Ev::Waiting(e.into())), &|| stop.load(Relaxed)) } else { cloud::recover(&user, &recovery, &pass).map(|(id, key)| { emit(Ev::Recovery(Ok(key))); id }) };
+                    let _ = tx.send(Cmd::SignedIn(Box::new(r), keep));
+                });
+            }
+            Cmd::SignedIn(r, keep) => { self.accounts(); self.signed_in(*r, keep) }
+            Cmd::GoOnline { name, email, pass } => if let Some(id) = &self.id {
+                let (id, tx) = (Identity::new(&id.username, id.seed), self.tx.clone());
+                std::thread::spawn(move || { let r = cloud::link(&id, &name, &email, &pass); emit(Ev::Recovery(r.map_err(|e| capital(&e)))); let _ = tx.send(Cmd::Sync); });
+            },
+            Cmd::Sync => if self.id.as_ref().is_some_and(|i| !cloud::state(&i.id[..16]).is_null()) { self.sync_at = Some(Instant::now() + Duration::from_secs(4)); },
+            Cmd::Synced(r) => {
+                self.syncing = false;
+                match &r {
+                    Ok(t) => {
+                        if t.name { if let Some(id) = &mut self.id { id.username = account::meta(&id.id[..16]).s("username"); } }
+                        if t.servers { self.ui(Ev::Servers(account::servers())); }
+                        if t.pfp || t.profile { self.announce(); }
+                        self.sync_at = self.sync_at.or(Some(Instant::now() + Duration::from_secs(300))); // what other computers change
+                    }
+                    Err(e) => { log!("cloud: {e}"); self.sync_at = Some(Instant::now() + Duration::from_secs(300)); }
+                }
+                self.ui(Ev::Synced(r));
+            }
+            Cmd::LogOut => {
+                if let Some(id) = &self.id { remember::forget(&id.id[..16]); }
+                self.live = None; self.id = None; self.sync_at = None; self.queue.clear();
+                self.ui(Ev::LoggedOut); self.accounts();
+            }
+            Cmd::Custom(text, emoji, expires) => {
+                let (t, e) = (clean(&text), emoji.trim().to_string());
+                let r = prefs::change_window(|j| if t.is_empty() && e.is_empty() { j.remove("custom_status") } else { j.set("custom_status", jobj! { "text": t, "emoji": e, "expires": expires, "set_at": util::rfc3339(now()) }); });
+                if let Err(e) = r { self.ui(Ev::Toast(format!("Couldn't save that: {e}"))); }
+                if let Some(l) = &mut self.live { l.presence_at = Instant::now() + Duration::from_millis(400); }
+            }
+            Cmd::Previewed(tag, p) => { if let Some(q) = self.queue.iter_mut().find(|q| q.tag == tag) { q.preview = Some(p); } self.flush(); }
             Cmd::Connect { domain, key } => {
                 self.ui(Ev::Connecting(domain.clone()));
-                if let Err(e) = self.connect(&domain, &key) { self.ui(Ev::ConnectFailed(e.msg)); }
+                let inv = invite(&domain);
+                let r = match &inv { Some(i) => { tls::expect(&i.base, &i.cert); self.connect(&i.base, "", &i.code) } None => self.connect(&domain, &key, "") };
+                match r { Err(e) => self.ui(Ev::ConnectFailed(e.msg)), Ok(()) => if let Some(i) = inv.filter(|i| !i.secret.is_empty()) { self.join_list(i.secret) } }
             }
             Cmd::Disconnect => { self.live = None; self.ui(Ev::Left); self.ui(Ev::Servers(account::servers())); }
-            Cmd::RemoveServer(d) => { account::remove_server(&d); self.ui(Ev::Servers(account::servers())); }
+            Cmd::RemoveServer(d) => { account::remove_server(&d); self.ui(Ev::Servers(account::servers())); self.cmd(Cmd::Sync); }
             Cmd::Game(g) => {
                 self.game = (g, util::rfc3339(util::now()));
                 let sealed = self.live.as_ref().is_some_and(|l| l.sealed_presence);
@@ -263,6 +423,7 @@ impl Core {
                 let got = account::edit_server(&old, &domain, &key, &name).map(|_| Json::Null);
                 self.ui(Ev::Servers(account::servers()));
                 self.ui(Ev::Answer { what: "edit-server", note: old, got });
+                self.cmd(Cmd::Sync);
             }
             Cmd::Bots(what, a) => if let Some(id) = &self.id {
                 // (Revoking asks every server, so not on this thread.)
@@ -290,8 +451,15 @@ impl Core {
                 }
             }
             Cmd::Send { tag, board, text, reply, files } => {
-                let r = self.send_message(&board, &text, &reply, files);
-                self.ui(match r { Ok(()) => Ev::Sent(tag), Err(e) => Ev::SendFailed { tag, why: capital(&e) } });
+                // A link's page is looked at first (from here: the server
+                // never sees it), and whatever's sent meanwhile waits its turn.
+                let link = crate::ui::find_links(&text).into_iter().next().map(|l| l.1).filter(|u| self.live.as_ref().is_some_and(|l| l.ws.is_some() && !u.starts_with(&l.web)) && !u.contains("/invite/"));
+                let on = link.is_some() && self.id.as_ref().is_some_and(|i| prefs::client(&i.id[..16]).b("linkPreviews"));
+                self.next_no += 1;
+                let no = self.next_no;
+                if on { let tx = self.tx.clone(); std::thread::spawn(move || { let _ = tx.send(Cmd::Previewed(no, preview::make(&link.unwrap()))); }); }
+                self.queue.push_back(Queued { tag: no, ui: tag, board, text, reply, files, preview: if on { None } else { Some(None) }, until: Instant::now() + Duration::from_secs(if on { 6 } else { 0 }) });
+                self.flush();
             }
             Cmd::Upload { id, name, src, stop } => match &self.live {
                 Some(l) if l.ws.is_some() => { let _ = l.upload.send(Job { id, name, src, stop }); }
@@ -301,21 +469,42 @@ impl Core {
         }
     }
 
-    fn signed_in(&mut self, r: Res<Identity>) {
+    /// Sends what's ready, in the order it was written.
+    fn flush(&mut self) {
+        while self.queue.front().is_some_and(|q| q.preview.is_some() || q.until <= Instant::now()) {
+            let q = self.queue.pop_front().unwrap();
+            let r = self.send_message(&q.board, &q.text, &q.reply, q.files, q.preview.flatten());
+            self.ui(match r { Ok(()) => Ev::Sent(q.ui), Err(e) => Ev::SendFailed { tag: q.ui, why: capital(&e) } });
+        }
+    }
+
+    fn signed_in(&mut self, r: Res<Identity>, keep: bool) {
         match r {
-            Ok(id) => { self.ui(Ev::Slug(id.id.clone())); self.ui(Ev::Unlocked(id.username.clone())); self.ui(Ev::Servers(account::servers())); self.id = Some(id); }
+            Ok(id) => {
+                if !keep { remember::forget(&id.id[..16]); } else if !remember::has(&id.id[..16]) { if let Err(e) = remember::save(&id) { self.ui(Ev::Toast(capital(&e))); } }
+                if !cloud::state(&id.id[..16]).is_null() { self.sync_at = Some(Instant::now()); }
+                self.ui(Ev::Slug(id.id.clone())); self.ui(Ev::Unlocked(id.username.clone())); self.ui(Ev::Servers(account::servers())); self.id = Some(id); }
             Err(e) => self.ui(Ev::Failed(capital(&e))),
         }
     }
 
     /// Timers that have come due.
     fn due(&mut self) {
+        self.flush();
+        if !self.syncing && self.sync_at.is_some_and(|t| t <= Instant::now()) {
+            self.sync_at = None;
+            if let Some(id) = &self.id {
+                self.syncing = true;
+                let (id, tx) = (Identity::new(&id.username, id.seed), self.tx.clone());
+                std::thread::spawn(move || { let _ = tx.send(Cmd::Synced(cloud::sync(&id))); });
+            }
+        }
         let Some(l) = &mut self.live else { return };
         let t = Instant::now();
         let hit = |x: &mut Option<Instant>| x.is_some_and(|a| a <= t).then(|| *x = None).is_some();
         if hit(&mut l.back_at) { return self.reconnect(); }
         if l.ws.is_none() { l.tick_at = t + Duration::from_secs(60); l.presence_at = l.tick_at; (l.share_at, l.list_at) = (None, None); return; }
-        let (share, list, people) = (hit(&mut l.share_at), hit(&mut l.list_at), hit(&mut l.people_at));
+        let (share, list, people, plugins) = (hit(&mut l.share_at), hit(&mut l.list_at), hit(&mut l.people_at), hit(&mut l.plugins_at));
         let tick = l.tick_at <= t;
         if tick { l.tick_at = t + Duration::from_secs(60); }
         let presence = l.presence_at <= t;
@@ -325,6 +514,8 @@ impl Core {
         if share { self.retry_locked(); }
         if presence { self.publish_presence(); }
         if people { self.show_people(); }
+        if plugins { self.plugins(); }
+        if tick { let v = self.live.as_mut().map(|l| l.lanes.pings()).unwrap_or_default(); for m in v { let _ = self.send(m); } }
     }
 
     // ── Connecting ───────────────────────────────────────────────────────────
@@ -350,7 +541,7 @@ impl Core {
         Ok(base)
     }
 
-    fn connect(&mut self, domain: &str, key: &str) -> Result<(), NetErr> {
+    fn connect(&mut self, domain: &str, key: &str, code: &str) -> Result<(), NetErr> {
         let Some(id) = &self.id else { return Err(NetErr::new(Kind::Network, "no account unlocked")) };
         let _pin = tls::allow_pinning(&net::host_port(domain));
         let base = self.secure_base(domain)?;
@@ -370,6 +561,7 @@ impl Core {
             let sig = id.sign(format!("chriscord-join-v2\0{binding}\0{}\0{}", nonce.to_lowercase(), id.id).as_bytes());
             let mut b = jobj! { "username": &username, "public_key": &id.id, "nonce": nonce, "signature": sig, "sig_v": 2i64, "binding": binding };
             if !key.is_empty() { b.set("server_key", key); }
+            if !code.is_empty() { b.set("invite", code); }
             match http.json("POST", "/api/join", Some(&b)) {
                 Ok(j) => break j,
                 Err(e) => match registered_as(&e.msg).filter(|n| !renamed && *n != username) {
@@ -395,6 +587,9 @@ impl Core {
         let t = Instant::now();
         // Back on the same server: what's already open stays.
         let old = self.live.take().filter(|l| l.domain == domain);
+        self.next_no += 1;
+        let mut lanes = Lanes::new(&domain);
+        if let Some(o) = &old { lanes.plugins = o.lanes.plugins.clone(); lanes.plugins.iter_mut().for_each(|p| { p.set("connected", false); }); }
         let (boards, cur, known, files, list) = match old {
             Some(l) => (l.boards, l.cur, l.known, l.files, l.list),
             None => (HashMap::new(), String::new(), HashMap::new(), HashMap::new(), List { state: ListState::Loading, problem: "checking the member list".into(), r: None, entries: vec![], last: 0, pin: list_pins().get(&scope).clone(), forks: HashSet::new(), fetch_bad: false }),
@@ -403,7 +598,7 @@ impl Core {
         self.live = Some(Live {
             no, domain: domain.clone(), me: me.clone(), fetch: fetcher(&base, &token), upload: uploader(&base, &token, info.i("max_upload_mb").clamp(0, 1 << 30) as u64 * 1024 * 1024), http, ws: Some(sock), sealed_presence, boards, locked: HashMap::new(), tried: HashMap::new(),
             cur, known, files, published: false, list, suspects: vec![], users: Json::Null, devices: HashMap::new(), first_seen: HashMap::new(),
-            share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None,
+            share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None, lanes, plugins_at: Some(t + Duration::from_millis(400)), search: None, web: base.clone(),
         });
         self.ui(Ev::Servers(account::servers()));
         self.ui(Ev::Connected { domain, name: title, me });
@@ -413,6 +608,7 @@ impl Core {
         self.publish_key();
         self.rooms();
         self.emojis();
+        self.stickers();
         let cur = self.live.as_ref().map(|l| l.cur.clone()).unwrap_or_default();
         if !cur.is_empty() { self.subscribe(&cur); }
         self.share_keys();
@@ -453,7 +649,7 @@ impl Core {
         let Some(l) = &self.live else { return };
         let (domain, retry) = (l.domain.clone(), l.retry + 1);
         let key = account::servers().into_iter().find(|s| s.domain == domain).map(|s| s.key).unwrap_or_default();
-        if let Err(e) = self.connect(&domain, &key) {
+        if let Err(e) = self.connect(&domain, &key, "") {
             log!("reconnecting: {e}");
             if e.kind == Kind::CertBad || matches!(e.status(), 401 | 403) { self.live = None; self.ui(Ev::ConnectFailed(e.msg)); return; }
             if let Some(l) = &mut self.live { l.retry = retry; l.back_at = Some(Instant::now() + Duration::from_secs([2, 4, 8, 15, 30][retry.min(5) as usize - 1])); }
@@ -484,12 +680,120 @@ impl Core {
         self.ui(Ev::Emoji(j.arr().iter().map(|e| Emoji { id: e.s("id").to_lowercase(), name: e.s("name"), animated: e.b("animated"), hidden: e.b("hidden") }).filter(|e| ok(&e.id)).collect()));
     }
 
-    fn send_message(&mut self, board: &str, text: &str, reply: &str, files: Vec<Json>) -> Res<()> {
+    fn stickers(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        let Ok(j) = l.http.get("/api/stickers") else { return };
+        let ok = |id: &str| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+        self.ui(Ev::Stickers(j.arr().iter().map(|e| Emoji { id: e.s("id").to_lowercase(), name: e.s("name"), animated: e.b("animated"), hidden: e.b("hidden") }).filter(|e| ok(&e.id)).collect()));
+    }
+
+    // ── Plugins ──────────────────────────────────────────────────────────────
+
+    fn plugins(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        let Ok(j) = l.http.get("/api/plugins") else { return }; // an older server has none
+        for id in l.lanes.listed(&j) { if let Err(e) = self.lane(&id) { log!("lanes: {id}: {e}"); } }
+        self.show_plugins();
+    }
+    fn show_plugins(&self) { if let Some(l) = &self.live { self.ui(Ev::Plugins(l.lanes.shown())); } }
+    /// Makes sure there's a lane to a plugin.
+    fn lane(&mut self, id: &str) -> Res<()> {
+        let (Some(l), Some(me)) = (&mut self.live, &self.id) else { return Err("not connected".into()) };
+        let p = l.lanes.get(id).clone();
+        if p.s("enc_key").is_empty() { // listed before it had published its key: look again
+            if let Ok(j) = l.http.get("/api/plugins") { l.lanes.listed(&j); }
+        }
+        let p = l.lanes.get(id).clone();
+        if !self.pins.lane_pq(p.get("public_key").str(), !p.s("pq_key").is_empty()) { return Err(format!("{}: its quantum-safe key is missing (it had one before) — not opening a lane", l.lanes.name(id))); }
+        let (list, name) = (&l.list, l.me.clone());
+        let m = l.lanes.lane(me, &name, id, |k| match list.state {
+            ListState::Active => if list.r.as_ref().is_some_and(|r| r.members.get(k).is_some_and(|m| m.kind == "plugin")) { Listed::Plugin } else { Listed::NotPlugin },
+            ListState::None => Listed::NoList, ListState::Loading => Listed::Loading, ListState::Replaced => Listed::Bad,
+        })?;
+        if let Some(m) = m { self.send(m)?; }
+        Ok(())
+    }
+    /// Sends a command or click: sealed for a plugin that takes lanes.
+    fn to_plugin(&mut self, id: &str, sealed: Json, open: Json, board: &str) -> Res<()> {
+        if !self.live.as_ref().ok_or("not connected")?.lanes.uses(id)? { return self.send(open); }
+        self.lane(id)?;
+        let m = self.live.as_mut().unwrap().lanes.send(id, sealed, board).ok_or("the plugin isn't answering")?;
+        self.send(m)
+    }
+    fn on_lane(&mut self, j: &Json) {
+        for c in self.live.as_mut().unwrap().lanes.incoming(j) { match c {
+            Came::Nothing => {}
+            Came::Panel => self.show_plugins(),
+            Came::Reply(p, b, t, e) => self.ui(Ev::Reply(p, b, t, e)),
+            Came::Notice(plugin, board, id, text, at) => self.ui(Ev::Notice(Notice { plugin, board, id, text, at: if at > 0 { (at / 1000).min(now()) } else { now() } })),
+            Came::Again(id, last) => match self.lane(&id) {
+                Ok(()) => if let Some(m) = last.and_then(|t| self.live.as_mut().unwrap().lanes.send_raw(&id, t, true)) { let _ = self.send(m); },
+                Err(e) => self.ui(Ev::Reply(id, String::new(), capital(&e), true)),
+            },
+        } }
+    }
+
+    // ── Searching ────────────────────────────────────────────────────────────
+
+    fn search(&mut self, q: Query, goal: usize) {
+        self.next_no += 1;
+        let no = self.next_no;
+        let Some(l) = &mut self.live else { return };
+        let mut filters = String::new();
+        let mut add = |k: &str, v: &str| if !v.is_empty() { filters += &format!("&{k}={}", pct(v)); };
+        add("from", &q.from);
+        add("has", &q.has.join(","));
+        add("in", &q.channel);
+        for (k, t) in [("after", q.after), ("before", q.before)] { if let Some(t) = t { add(k, &util::rfc3339(t)); } }
+        // The pages come on a thread of their own; they're opened here.
+        let (ask, asked) = channel::<String>();
+        let (mut http, tx) = (Http::new(&l.http.base, &l.http.token), self.tx.clone());
+        let _ = std::thread::Builder::new().name("search".into()).spawn(move || for p in asked { if tx.send(Cmd::SearchPage(no, http.get(&p).map_err(|e| e.msg))).is_err() { return; } });
+        l.search = Some(Hunt { no, want: Want::new(&q), filters, ask, cursor: String::new(), goal, found: 0, searched: 0, total: -1, oldest: 0, stopped: false, done: false, asking: false });
+        self.search_on();
+    }
+    /// Asks for the next page, if there's a reason to.
+    fn search_on(&mut self) {
+        let Some(h) = self.live.as_mut().and_then(|l| l.search.as_mut()) else { return };
+        if h.asking || h.done || h.stopped || h.found >= h.goal { return; }
+        h.asking = true;
+        let first = h.cursor.is_empty();
+        let _ = h.ask.send(format!("/api/search/scan?limit={}{}{}{}", if first { 100 } else { 500 }, h.filters, if first { "&count=1".into() } else { format!("&cursor={}", pct(&h.cursor)) }, ""));
+    }
+    fn search_page(&mut self, no: u64, r: Result<Json, String>) {
+        let Some(h) = self.live.as_mut().and_then(|l| l.search.as_mut()).filter(|h| h.no == no) else { return }; // one that's been replaced
+        h.asking = false;
+        let j = match r { Ok(j) => j, Err(e) => { h.stopped = true; let f = Found { no, searched: h.searched, total: h.total, oldest: h.oldest, problem: e, ..Default::default() }; return self.ui(Ev::Found(f)); } };
+        if !j.get("total").is_null() { h.total = j.i("total"); }
+        let want = std::mem::replace(&mut h.want, Want::new(&Query::default()));
+        let mut hits = vec![];
+        let mut oldest = h.oldest;
+        for m in j.get("messages").arr() {
+            let id = m.s("id");
+            let had = self.live.as_ref().unwrap().known.contains_key(&id);
+            let o = self.open_msg(m);
+            oldest = o.at;
+            if want.finds(&o) { hits.push(o); } else if !had { let l = self.live.as_mut().unwrap(); l.known.remove(&id); l.files.remove(&id); } // a search through years of them doesn't keep them all
+        }
+        self.live.as_mut().unwrap().suspects.clear(); // (old messages, looked at out of order, prove nothing)
+        let h = self.live.as_mut().unwrap().search.as_mut().unwrap();
+        (h.want, h.oldest) = (want, oldest);
+        h.searched += j.get("messages").arr().len();
+        h.found += hits.len();
+        h.cursor = j.s("next");
+        h.done = h.cursor.is_empty() || j.get("messages").arr().is_empty();
+        let busy = !h.done && !h.stopped && h.found < h.goal;
+        let f = Found { no, msgs: hits, searched: h.searched, total: if h.done { h.searched as i64 } else { h.total }, oldest, busy, done: h.done, problem: String::new() };
+        self.ui(Ev::Found(f));
+        self.search_on();
+    }
+
+    fn send_message(&mut self, board: &str, text: &str, reply: &str, files: Vec<Json>, link: Option<Json>) -> Res<()> {
         if self.live.as_ref().is_none_or(|l| l.ws.is_none()) { return Err("not connected".into()); }
         // The server sees where each file is (to delete it with the message),
         // and nothing else about it.
         let plain: Vec<Json> = files.iter().map(|f| jobj! { "url": f.s("u"), "name": "encrypted", "mime": "application/octet-stream" }).collect();
-        let content = self.seal(board, text, files)?;
+        let content = self.seal(board, text, files, link)?;
         let mut m = jobj! { "type": "message", "board_id": board, "content": content, "attachments": plain };
         if !reply.is_empty() { m.set("reply_to", reply); }
         self.send(m)
@@ -510,7 +814,7 @@ impl Core {
             }
             Cmd::Edit { id, board, text } => {
                 let files = l.files.get(&id).cloned().unwrap_or_default();
-                let content = self.seal(&board, &text, files)?;
+                let content = self.seal(&board, &text, files, None)?;
                 self.live.as_mut().unwrap().http.json("PATCH", &format!("/api/messages/{}", pct(&id)), Some(&jobj! { "content": content }))?;
             }
             Cmd::Delete(id) => { l.http.json("DELETE", &format!("/api/messages/{}", pct(&id)), None)?; }
@@ -524,7 +828,43 @@ impl Core {
             Cmd::Typing(on) => if !(on && self.presence == "invisible") { let _ = self.send(jobj! { "type": "typing", "typing": on }); },
             Cmd::EmojiPicture(id) => { let _ = l.fetch.send(Fetch::Emoji(id)); }
             Cmd::Picture(u) => { let _ = l.fetch.send(Fetch::Picture(u, 0)); }
-            Cmd::File { id, meta, save } => { let _ = l.fetch.send(Fetch::File(id, meta, save)); }
+            Cmd::File { id, meta } => { let _ = l.fetch.send(Fetch::File(id, meta)); }
+            Cmd::Save { id, meta, stop } => { let _ = l.fetch.send(Fetch::Save(id, meta, stop)); }
+            Cmd::Sticker(id) => { let _ = l.fetch.send(Fetch::Sticker(id)); }
+            Cmd::Web(u) => { std::thread::spawn(move || { let d = preview::fetch(&u, "Mozilla/5.0", Instant::now() + Duration::from_secs(20)).map(|r| r.1.body).unwrap_or_default(); emit(Ev::Web(u, d)); }); }
+            Cmd::Around { board, id } => {
+                let r = l.http.get(&format!("/api/boards/{}/messages/around/{}", pct(&board), pct(&id)));
+                let msgs: Vec<Msg> = r.as_ref().map(|r| r.arr().iter().map(|m| self.open_msg(m)).collect()).unwrap_or_default();
+                if msgs.is_empty() && r.is_ok() { return Err("that part of the conversation couldn't be loaded".into()); }
+                r?;
+                self.ui(Ev::Around { board, id, msgs });
+            }
+            Cmd::Pins(board) => {
+                let r = l.http.get(&format!("/api/boards/{}/pins", pct(&board)));
+                let msgs = r.as_ref().map(|r| r.arr().iter().map(|m| self.open_msg(m)).collect()).unwrap_or_default();
+                self.ui(Ev::Pins { board, msgs });
+                r?;
+            }
+            Cmd::Search { q, want } => self.search(q, want),
+            Cmd::SearchMore(n) => { if let Some(h) = &mut l.search { h.goal = h.found + n; h.stopped = false; } self.search_on(); }
+            Cmd::SearchStop => l.search = None,
+            Cmd::SearchPage(no, r) => self.search_page(no, r),
+            Cmd::Command { plugin, command, args, board } => self.to_plugin(&plugin, jobj! { "t": "command", "command": &command, "args": args.clone() }, jobj! { "type": "plugin_command", "plugin": &plugin, "command": &command, "data": args, "board_id": &board }, &board).map_err(|e| { self.ui(Ev::Reply(plugin, board, capital(&e), true)); String::new() })?,
+            Cmd::Click { plugin, action, value, board } => {
+                let mut open = jobj! { "type": "plugin_action", "plugin": &plugin, "action": &action };
+                for (k, v) in [("value", &value), ("board_id", &board)] { if !v.is_empty() { open.set(k, v); } }
+                self.to_plugin(&plugin, jobj! { "t": "action", "action": &action, "value": &value }, open, &board)?;
+            }
+            Cmd::Block(id, on) => { l.lanes.block(&id, on); if !on && l.lanes.get(&id).b("lanes") && l.lanes.get(&id).b("connected") { let _ = self.lane(&id); } self.show_plugins(); }
+            Cmd::Who(u) => {
+                let Some(me) = &self.id else { return Ok(()) };
+                let own = u == l.me;
+                let key = if own { Some(me.id.clone()) } else { self.pins.key_of(&l.domain, &u).or_else(|| l.boards.values().flat_map(|b| &b.members).find(|m| m.get("username").str() == u).map(|m| m.s("public_key").to_lowercase())) };
+                let Some(key) = key else { return Ok(()) };
+                let (slug, changed) = (me.id[..16].to_string(), self.changed.contains(&(l.domain.clone(), u.clone())));
+                let kind = l.list.r.as_ref().and_then(|r| r.members.get(&key)).map(|m| m.kind.clone()).unwrap_or_default();
+                std::thread::spawn(move || { let mut j = cloud::whose(&slug, &key); j.set("key", cloud::fingerprint(&key)).set("self", own).set("changed", changed).set("kind", kind); emit(Ev::Identity(u, j)); });
+            }
             _ => {}
         }
         Ok(())
@@ -554,13 +894,32 @@ impl Core {
             "message_reaction" => self.ui(Ev::Reaction { id: j.s("id"), emoji: j.s("emoji"), user: j.s("username"), on: j.b("on") }),
             "message_pin" => self.ui(Ev::Pinned(j.s("id"), j.b("pinned"))),
             "typing" => if j.get("username").str() != l.me { self.ui(Ev::Typing(j.s("username"), j.b("typing"))); },
-            "e2ee_changed" => l.share_at = soon(1500),
+            "e2ee_changed" => { l.share_at = soon(1500); if l.lanes.plugins.iter().any(|p| p.b("connected") && p.b("lanes") && p.s("enc_key").is_empty()) { l.plugins_at = soon(1000); } }
+            "plugins_updated" => l.plugins_at = soon(100),
+            "plugin_lane" | "plugin_lane_gone" => self.on_lane(j),
+            "plugin_reply" => self.ui(Ev::Reply(j.s("plugin"), j.s("board_id"), j.s("content"), j.b("error"))),
+            "plugin_panel" => {
+                // From a plugin that doesn't take lanes.
+                let id = j.s("plugin");
+                if l.lanes.get(&id).b("lanes") { return; }
+                if let Some(p) = l.lanes.plugins.iter_mut().find(|p| p.get("id").str() == id) {
+                    let b = j.s("board_id");
+                    let mut v: Vec<Json> = p.get("panels").arr().iter().filter(|x| x.s("board_id") != b).cloned().collect();
+                    if matches!(j.get("panel"), Json::Obj(_)) { v.push(jobj! { "board_id": b, "panel": j.get("panel").clone() }); p.set("connected", true); }
+                    p.set("panels", v);
+                }
+                self.show_plugins();
+            }
+            "stickers_updated" => self.stickers(),
             "roles_updated" | "roles_changed" => { if j.get("type").str() == "roles_updated" { l.share_at = soon(1500); } self.ui(Ev::Answer { what: "roles-changed", note: String::new(), got: Ok(Json::Null) }) }
             "rooms_updated" => { l.share_at = soon(1500); self.rooms(); }
             "emojis_updated" => self.emojis(),
             "roster_changed" => l.list_at = soon(300),
             "history_changed" => { let (b, cur) = (j.s("board_id"), l.cur.clone()); if !cur.is_empty() && (b.is_empty() || b == cur) { self.subscribe(&cur); } }
             "users" => {
+                // A plugin started or stopped: its lane with it.
+                let on = |p: &Json| j.get("online").arr().iter().any(|u| u.str() == p.get("username").str());
+                if l.lanes.plugins.iter().any(|p| on(p) != p.b("connected")) { l.plugins_at = soon(500); }
                 l.users = j.clone();
                 if l.sealed_presence {
                     let t = Instant::now();
@@ -625,8 +984,10 @@ impl Core {
             let text = self.open(&board, r.get("username").str(), r.get("imported_from").str(), r.get("content").str()).text;
             Reply { id: r.s("id"), user: r.s("username"), text: text.chars().take(200).collect(), files: r.i("attachments"), deleted: r.b("deleted") }
         });
+        let p = &o.link;
+        let preview = (!p.is_null()).then(|| Preview { url: p.s("u"), title: p.s("t"), desc: p.s("d"), site: p.s("s"), kind: p.s("k"), image: p.get("i").str().strip_prefix("data:image/jpeg;base64,").and_then(util::unb64).map(Arc::new) });
         Msg {
-            at, atts, reply, text: o.text, state: o.state, unverified, author_kind: o.kind, imported_name: o.imported,
+            preview, at, atts, reply, text: o.text, state: o.state, unverified, author_kind: o.kind, imported_name: o.imported,
             edited: j.b("edited"), pinned: j.b("pinned"), kind: j.s("kind"), reply_to: j.s("reply_to"), id, board, user,
             reactions: j.get("reactions").arr().iter().map(|r| (r.s("emoji"), r.i("count"), r.get("users").arr().iter().map(|u| u.str().into()).collect())).collect(),
         }
@@ -653,7 +1014,7 @@ impl Core {
         let l = self.live.as_mut().unwrap();
         let Some(key) = key else { let n = l.boards.get(board).map_or(0, |b| b.keys.len()); l.locked.insert(board.into(), n); return plain(LOCKED.into(), State::Locked) };
         let Some(p) = e2ee::open_text(&key, board, gen, &blob) else { return plain(BROKEN.into(), State::Broken) };
-        let mut o = Opened { text: p.s("t"), state: State::Ok, files: p.get("a").arr().to_vec(), head: p.s("rh"), ..Default::default() };
+        let mut o = Opened { text: p.s("t"), state: State::Ok, files: p.get("a").arr().to_vec(), link: p.get("l").clone(), head: p.s("rh"), ..Default::default() };
         let (writer, i) = (p.get("u").str(), p.get("i"));
         if !i.is_null() {
             o.imported = i.s("n");
@@ -690,6 +1051,7 @@ impl Core {
         if !crypto::ed25519_verify(&p, &e2ee::enc_key_message(&x), &sig) { return None; }
         let (user, domain) = (m.s("username"), self.live.as_ref()?.domain.clone());
         if !user.is_empty() && self.pins.person(&domain, &user, &id).is_some() {
+            self.changed.insert((domain, user.clone()));
             self.ui(Ev::Toast(format!("{user}'s identity key is different from the one seen before on this server")));
         }
         Some(x)
@@ -830,13 +1192,14 @@ impl Core {
         unreachable!()
     }
 
-    fn seal(&mut self, board: &str, text: &str, files: Vec<Json>) -> Res<String> {
+    fn seal(&mut self, board: &str, text: &str, files: Vec<Json>, link: Option<Json>) -> Res<String> {
         if text.is_empty() && files.is_empty() { return Ok(String::new()); }
         let (gen, key) = self.sending_key(board)?;
         let (id, l) = (self.id.as_ref().unwrap(), self.live.as_ref().unwrap());
         let mut p = jobj! { "u": &l.me, "t": text };
         if !files.is_empty() { p.set("a", files); }
         if let Some(r) = &l.list.r { p.set("rh", roster::prefix(&r.head)); }
+        if let Some(l) = link { p.set("l", l); }
         let sig = id.sign(&e2ee::msg_sig_message(board, gen, &p));
         p.set("k", &id.id).set("s", sig);
         Ok(e2ee::seal_text(&key, board, gen, &p))
@@ -931,7 +1294,7 @@ impl Core {
                     // an invisible person doesn't flash up as online.
                     if n != l.me && l.first_seen.get(n).is_some_and(|t| t.elapsed() < Duration::from_secs(3)) { waiting = true; p.online = false; }
                 } else { merge(&ds, &mut p); }
-            } else if p.online { p.idle = u.get("presence").get(n).str() == "idle"; p.line = activity(u.get("activities").get(n).get("name").str()); }
+            } else if p.online { p.idle = u.get("presence").get(n).str() == "idle"; p.game = u.get("activities").get(n).s("name"); p.since = u.get("activities").get(n).s("since"); p.line = activity(&p.game); }
             list.push(p);
         }
         if waiting { l.people_at = Some(Instant::now() + Duration::from_millis(1000)); }
@@ -946,6 +1309,33 @@ impl Core {
         let mut all = list_pins();
         all.set(&format!("{}|{}", l.domain, id.id), l.list.pin.clone());
         if let Err(e) = util::write_atomic(&list_pins_path(), all.pretty().as_bytes()) { log!("roster: WARNING: couldn't save what this app knows of the member list: {e}"); }
+    }
+
+    /// An invite's secret for the signed list: kept until it's been used (the
+    /// invite itself may still be waiting for approval).
+    fn join_list(&mut self, secret: String) {
+        let Some(l) = &mut self.live else { return };
+        let mut v = l.list.pin.get("joins").arr().to_vec();
+        if !v.iter().any(|x| x.str() == secret) { v.push(secret.into()); }
+        if l.list.pin.is_null() { l.list.pin = Json::obj(); }
+        l.list.pin.set("joins", v);
+        self.save_list_pin();
+        self.use_invites();
+    }
+    fn use_invites(&mut self) {
+        let (Some(l), Some(me)) = (&mut self.live, &self.id) else { return };
+        let v = l.list.pin.get("joins").arr().to_vec();
+        let (false, ListState::Active, Some(r)) = (v.is_empty(), l.list.state, &l.list.r) else { return };
+        if r.members.contains_key(&me.id) { l.list.pin.remove("joins"); return self.save_list_pin(); }
+        for s in v {
+            let Some(seed) = util::unb64(&(s.str().replace('-', "+").replace('_', "/") + "=")).and_then(|b| <[u8; 32]>::try_from(b).ok()) else { continue };
+            let inv = Identity::new("", seed);
+            if !r.invite_usable(&inv.id, now()) { continue; } // not approved yet, or over: waits
+            match l.http.json("POST", "/api/roster", Some(&Entry::join(&r.id, &inv, me, &l.me).to_json())) {
+                Ok(_) => { log!("roster: joined this server's member list with an invite"); l.list_at = Some(Instant::now() + Duration::from_millis(200)); return; }
+                Err(e) => log!("roster: joining: {}", e.msg),
+            }
+        }
     }
 
     /// Fetches what's new in the list and works it in — all of it or, if the
@@ -980,6 +1370,7 @@ impl Core {
         let (warn, state) = (l.list.problem.clone(), l.list.state);
         log!("roster: {state:?}{}{}", if warn.is_empty() { "" } else { ": " }, warn);
         self.ui(Ev::Warning(if state == ListState::Replaced { capital(&warn) } else { String::new() }));
+        self.use_invites();
     }
 
     fn work_in(&mut self, fresh: Vec<Entry>, last: i64) {
@@ -1048,7 +1439,7 @@ impl Core {
 }
 
 #[derive(Default)]
-struct Opened { text: String, state: State, files: Vec<Json>, imported: String, head: String, kind: String, unsigned: bool }
+struct Opened { text: String, state: State, files: Vec<Json>, link: Json, imported: String, head: String, kind: String, unsigned: bool }
 
 /// The channels an entry would take someone's access to away from.
 fn losing_access(r: &Roster, x: &Entry) -> Vec<String> {
@@ -1089,12 +1480,13 @@ fn merge(ds: &[&Device], p: &mut Person) {
     p.mobile = ds.iter().any(|d| d.mobile && d.status == now) && !ds.iter().any(|d| d.call);
     let best = ds.iter().max_by_key(|d| (!d.game.is_empty() as u8 * 2 + d.call as u8, std::cmp::Reverse(d.since.clone()))).unwrap();
     let custom = ds.iter().filter(|d| !d.custom.is_empty() || !d.emoji.is_empty()).max_by(|a, b| a.custom_at.cmp(&b.custom_at));
-    p.line = match custom { Some(c) => format!("{} {}", c.emoji, c.custom).trim().into(), None => activity(&best.game) };
+    (p.game, p.since) = (best.game.clone(), best.since.clone());
+    p.line = match custom { Some(c) => { p.emoji = c.emoji.clone(); format!("{} {}", c.emoji, c.custom).trim().into() } None => activity(&best.game) };
 }
 
 // ── Pictures and files, on their own thread ──────────────────────────────────
 
-enum Fetch { Picture(String, i64), Emoji(String), File(String, Att, bool), Blob(&'static str, String, String), Zip(Vec<Att>) }
+enum Fetch { Picture(String, i64), Emoji(String), Sticker(String), File(String, Att), Save(u64, Att, Arc<AtomicBool>), Blob(&'static str, String, String), Zip(Vec<Att>) }
 
 fn fetcher(base: &str, token: &str) -> Sender<Fetch> {
     let (tx, rx) = channel();
@@ -1127,7 +1519,7 @@ fn fetcher(base: &str, token: &str) -> Sender<Fetch> {
                         let r = save_place("attachments.zip").and_then(|p| {
                             let mut parts = vec![];
                             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                            for (i, a) in v.iter().enumerate() { let f = dir.join(i.to_string()); files::download(&base, &token, &a.url, a.key.as_ref(), a.size.max(0) as u64, &f).map_err(|e| format!("{}: {e}", a.name))?; parts.push((a.name.clone(), f)); }
+                            for (i, a) in v.iter().enumerate() { let f = dir.join(i.to_string()); files::download(&base, &token, &a.url, a.key.as_ref(), a.size.max(0) as u64, &f, &mut |_, _| true).map_err(|e| format!("{}: {e}", a.name))?; parts.push((a.name.clone(), f)); }
                             files::zip(&parts, &p).map(|_| p.display().to_string()).inspect_err(|_| { let _ = std::fs::remove_file(&p); })
                         });
                         let _ = std::fs::remove_dir_all(&dir);
@@ -1144,15 +1536,29 @@ fn fetcher(base: &str, token: &str) -> Sender<Fetch> {
                     });
                     if let Some(d) = data { emit(Ev::EmojiPicture(id, d)); }
                 }
-                Fetch::File(_, a, true) => {
+                Fetch::Sticker(id) => {
+                    let p = util::cache_dir().join("stickers").join(&id);
+                    let data = std::fs::read(&p).ok().or_else(|| {
+                        let r = http.raw("GET", &format!("/api/stickers/{}", pct(&id)), None).ok().filter(|r| r.status == 200)?;
+                        let _ = util::write_atomic(&p, &r.body);
+                        Some(r.body)
+                    });
+                    emit(Ev::StickerPicture(id, data.unwrap_or_default()));
+                }
+                Fetch::Save(id, a, stop) => {
                     // On its own thread: a big one doesn't hold up pictures.
                     let (base, token) = (base.clone(), token.clone());
                     let _ = std::thread::Builder::new().name("save".into()).spawn(move || {
-                        let r = save_place(&a.name).and_then(|p| files::download(&base, &token, &a.url, a.key.as_ref(), a.size.max(0) as u64, &p).map(|_| p.display().to_string()).inspect_err(|_| { let _ = std::fs::remove_file(&p); }));
-                        match r { Ok(p) => emit(Ev::Toast(format!("Saved to {p}"))), Err(e) if e.is_empty() => {} Err(e) => emit(Ev::Toast(format!("Couldn't download {}: {e}", a.name))) } // (empty: you closed the window that asks where)
+                        let say = |state| emit(Ev::Download { id, state });
+                        let p = match save_place(&a.name) { Ok(p) => p, Err(e) => return say(if e.is_empty() { Load::Dropped } else { Load::Failed(capital(&e)) }) };
+                        say(Load::Place(p.clone()));
+                        let mut last = Instant::now();
+                        let r = files::download(&base, &token, &a.url, a.key.as_ref(), a.size.max(0) as u64, &p, &mut |n, of| { if last.elapsed() > Duration::from_millis(120) { last = Instant::now(); say(Load::Got(n, of)); } !stop.load(Relaxed) });
+                        if r.is_err() { let _ = std::fs::remove_file(&p); }
+                        say(match r { Ok(()) => Load::Done, Err(_) if stop.load(Relaxed) => Load::Failed("Cancelled".into()), Err(e) => Load::Failed(capital(&e)) });
                     });
                 }
-                Fetch::File(id, a, false) => {
+                Fetch::File(id, a) => {
                     let stored = a.url.rsplit('/').next().unwrap_or("");
                     if !a.url.starts_with("/api/files/") || stored.is_empty() { continue; }
                     let got = http.raw("GET", &format!("/api/files/{}", pct(stored)), None).map_err(|e| e.msg).and_then(|r| if r.status == 200 { Ok(r.body) } else { Err(format!("HTTP {}", r.status)) });

@@ -29,6 +29,19 @@ impl Entry {
         Entry { seq: j.i("seq"), body: j.s("body"), sigs: j.get("sigs").arr().iter().map(|s| Sig { key: s.s("key"), sig: s.s("sig"), pq: s.s("pq"), pqk: s.s("pqk"), pqb: s.s("pqb") }).collect() }
     }
     fn message(&self) -> Vec<u8> { [b"chriscord-roster-v1\0", self.body.as_bytes()].concat() }
+    /// Joining a list with an invite's secret: signed by you, and by the
+    /// invite (its secret's a key like an account's).
+    pub fn join(list: &str, invite: &crate::account::Identity, me: &crate::account::Identity, name: &str) -> Entry {
+        let op = crate::jobj! { "v": 1i64, "roster": list, "id": crate::util::hex(&crate::crypto::random_n::<16>()), "at": crate::util::now(), "by": &me.id, "op": "join", "key": &invite.id, "name": name };
+        let mut e = Entry { body: op.to_string(), ..Default::default() };
+        let m = e.message();
+        for i in [me, invite] {
+            let ed = crate::util::unhex(&i.id).unwrap_or_default();
+            e.sigs.push(Sig { key: i.id.clone(), sig: i.sign(&m), pq: crate::pins::dsa_sign(i, &m), pqk: crate::util::b64(&i.dsa.pk), pqb: i.sign(&crate::pins::bind_message(&ed, &i.dsa.pk)) });
+        }
+        e
+    }
+    pub fn to_json(&self) -> Json { crate::jobj! { "body": &self.body, "sigs": self.sigs.iter().map(|s| crate::jobj! { "key": &s.key, "sig": &s.sig, "pq": &s.pq, "pqk": &s.pqk, "pqb": &s.pqb }).collect::<Vec<_>>() } }
     /// The keys whose Ed25519 signatures hold up.
     fn signers(&self) -> BTreeSet<String> {
         if self.sigs.len() > 64 { return BTreeSet::new(); }
@@ -154,6 +167,8 @@ fn valid_policy(p: &Policy) -> R<()> {
 }
 
 impl Roster {
+    /// Whether an invite still lets someone in.
+    pub fn invite_usable(&self, key: &str, now: i64) -> bool { self.invites.get(key).is_some_and(|i| !i.revoked && (i.uses == 0 || i.used < i.uses) && (i.expires == 0 || now <= i.expires)) }
     fn approvers(&self) -> BTreeSet<&String> {
         let mut a = BTreeSet::from([&self.owner]);
         if self.policy.approvers == "managers" { a.extend(&self.managers); }

@@ -29,6 +29,8 @@ fn groups() -> &'static [Group] {
         g
     })
 }
+/// The emoji a name is for.
+pub fn named(n: &str) -> Option<&'static str> { groups().iter().flat_map(|g| &g.list).find(|x| x.1.eq_ignore_ascii_case(n)).map(|x| x.0) }
 fn name_of(e: &str) -> Option<&'static str> { groups().iter().flat_map(|g| &g.list).find(|x| x.0 == e).map(|x| x.1) }
 
 /// A token at the start of `t`: (its length, its kind, name, id). The kind is
@@ -56,6 +58,13 @@ fn swap_tokens(t: &str, mut f: impl FnMut(&mut String, &str, &str, &str)) -> Str
 impl App {
     fn custom(&self, id: &str) -> Option<&Emoji> { self.emoji.iter().find(|e| e.id.eq_ignore_ascii_case(id)) }
 
+    /// The stickers in a message, and what's left of it without them.
+    pub fn stickers_in(&self, t: &str) -> (String, Vec<(String, String)>) {
+        if !t.contains("<s:") { return (t.into(), vec![]); }
+        let mut v = vec![];
+        let s = swap_tokens(t, |o, kind, name, id| if kind == "s" { v.push((name.to_string(), id.to_lowercase())); } else { o.push_str(&format!("<{kind}:{name}:{id}>")) });
+        (if v.is_empty() { s } else { s.trim().to_string() }, v)
+    }
     /// A message's text as shown: each server emoji that's here becomes a
     /// gap, and where the gaps are.
     pub fn with_gaps(&self, t: &str) -> (String, Vec<(usize, String)>) {
@@ -98,7 +107,7 @@ impl App {
     }
 
     /// An emoji by its key (the character, or c:<id>) in a square.
-    fn emoji_key(&mut self, key: &str, at: Rect) {
+    pub fn emoji_key(&mut self, key: &str, at: Rect) {
         if let Some(id) = key.strip_prefix("c:") { return self.emoji_picture(id, at.grow(-1.0)); }
         self.g.centre(key, at, st(at.h / EM, 400), strong());
     }
@@ -222,15 +231,31 @@ impl App {
     }
 
     /// Enter in the search box takes the first one found.
+    /// Emoji for what's typed after a ":": the server's own first, then
+    /// whole names, beginnings and words in them. (Its name, its key.)
+    pub fn emoji_like(&self, q: &str) -> Vec<(String, String)> {
+        let rank = |n: &str| if n == q { 0 } else if n.starts_with(q) { 1 } else if n.contains(&format!("_{q}")) { 2 } else { 3 };
+        let mut own: Vec<&Emoji> = self.emoji.iter().filter(|e| !e.hidden && e.name.to_lowercase().contains(q)).collect();
+        own.sort_by_key(|e| (rank(&e.name.to_lowercase()), e.name.len()));
+        let mut all: Vec<(u8, usize, &str, &str)> = groups().iter().flat_map(|g| &g.list).map(|e| (rank(e.1), e.1.len(), e.1, e.0)).filter(|e| e.0 < 3).collect();
+        all.sort();
+        own.into_iter().map(|e| (e.name.clone(), format!("c:{}", e.id))).chain(all.into_iter().map(|e| (e.2.to_string(), e.3.to_string()))).take(8).collect()
+    }
+    /// Keeps it among the ones used lately.
+    pub fn note_emoji(&mut self, key: &str) { self.recent.retain(|k| k != key); self.recent.insert(0, key.into()); self.recent.truncate(RECENT); self.save_prefs(); }
+
     pub fn first_emoji(&self) -> Option<String> { self.sections().first().and_then(|s| s.2.first()).cloned() }
 
     pub fn pick_emoji(&mut self, key: String) {
         let Some(Dialog::Emoji(to, _)) = &self.dialog else { return };
         let (to, keep) = (to.clone(), self.mods.shift); // with shift it stays open for more
-        self.recent.retain(|k| *k != key);
-        self.recent.insert(0, key.clone());
-        self.recent.truncate(RECENT);
-        self.save_prefs();
+        self.note_emoji(&key);
+        if to.as_deref() == Some("status") {
+            if key.starts_with("c:") { return self.toast("Server emoji can’t go in a status (it’s shown on all your servers) — pick a standard one."); }
+            self.x.custom.0 = key;
+            self.dialog = Some(Dialog::Custom);
+            return self.focus(Some(Box_::S("custom")));
+        }
         match to {
             Some(id) => {
                 let mine = self.msg(&id).and_then(|m| m.reactions.iter().find(|r| r.0 == key)).is_some_and(|r| r.2.contains(&self.me));

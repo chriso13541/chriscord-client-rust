@@ -21,7 +21,7 @@ pub fn cores() -> usize { std::thread::available_parallelism().map_or(1, |n| n.g
 pub fn threads(cpu: i64) -> Option<usize> { (1..100).contains(&cpu).then(|| ((cores() as i64 * cpu + 50) / 100).max(1) as usize) }
 
 fn ask(args: &[&str]) -> Option<(bool, String)> {
-    let o = Command::new("ffmpeg").args(["-hide_banner", "-nostdin"]).args(args).stdin(Stdio::null()).output().ok()?;
+    let o = crate::util::quiet(&mut Command::new("ffmpeg")).args(["-hide_banner", "-nostdin"]).args(args).stdin(Stdio::null()).output().ok()?;
     Some((o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()))
 }
 
@@ -86,7 +86,7 @@ pub fn convert(p: &Path, stop: &AtomicBool, progress: &dyn Fn(u8)) -> Res<Option
     let dir = crate::util::cache_dir().join("convert").join(crate::util::hex(&crate::crypto::random_n::<8>()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = dir.join(format!("{}.mp4", p.file_stem().unwrap_or_default().to_string_lossy()));
-    let mut c = if low { let mut c = Command::new("nice"); c.args(["-n", "15", "ffmpeg"]); c } else { Command::new("ffmpeg") };
+    let mut c = if low && cfg!(unix) { let mut c = Command::new("nice"); c.args(["-n", "15", "ffmpeg"]); c } else { Command::new("ffmpeg") };
     c.args(["-hide_banner", "-nostdin", "-y"]);
     let n = threads(cpu).map(|n| n.to_string());
     if let Some(n) = &n { c.args(["-threads", n]); }

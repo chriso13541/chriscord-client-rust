@@ -1,7 +1,11 @@
 //! Spelling, through Enchant: the desktop's own spell checker, with the
 //! dictionaries you have installed. Opened only once you type something.
 
+#[cfg(not(any(windows, target_os = "macos")))]
 use super::pick::sym;
+/// No Enchant to ask there: spelling isn't checked yet.
+#[cfg(any(windows, target_os = "macos"))]
+unsafe fn sym(_: &CStr, _: &CStr) -> Option<P> { None }
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ops::Range;

@@ -1,0 +1,3 @@
+package runtime
+import "context"
+func EventsEmit(ctx context.Context, name string, data ...interface{}) {}

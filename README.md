@@ -11,29 +11,30 @@ so your accounts, servers and everything remembered about people's keys are ther
 It's a separate program from the Go client: its own name (`chriscord-rust`), icon, window
 and start-up entry, and a small RUST by the logo so you can tell which one you're in.
 
-**This is an early version: text chat, files, emoji, menus and settings work, voice doesn't yet.**
+**Text chat is in; voice, camera and screen sharing aren't yet.**
 [docs/PARITY.md](docs/PARITY.md) lists what's in and what isn't.
 
-## Building (Linux)
+It draws with the processor, so it needs no graphics card or driver, and it draws the same
+pixels on every system: it brings its own fonts, emoji and icons.
 
-Needs Rust 1.87+ and a C linker. There are no crates to download. It links the system's
-OpenSSL 3, X11, Cairo, Pango, GDK-PixBuf and Fontconfig, which any GTK desktop has:
+## Building
 
-    Ubuntu:  sudo apt install build-essential libssl3 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0
-    Fedora:  sudo dnf install gcc openssl-libs pango gdk-pixbuf2
-    Gentoo:  x11-libs/pango and x11-libs/cairo with USE=X, x11-libs/gdk-pixbuf, dev-libs/openssl
-
-The button for choosing files uses GTK 3 if it's there, or else `zenity` or `kdialog`;
-WebP pictures need libwebp, spell checking needs Enchant 2 and a dictionary, converting
-videos needs `ffmpeg`, and sounds need `pw-play`, `paplay` or `aplay`. Without one of these
-only that feature is missing; none is needed to build.
+Needs Rust 1.89+ and a C compiler (for the crypto library, aws-lc). Cargo fetches the rest.
 
     cargo build --release
     ./target/release/chriscord-rust
 
-With OpenSSL 3.5 or newer, connections also use the quantum-safe key exchange
-(X25519MLKEM768). With an older one it says so when it connects and uses X25519; messages
-are end-to-end encrypted with the hybrid scheme either way.
+On Linux the window needs libX11, libXcursor, libXi, libxkbcommon and libxkbcommon-x11,
+which desktops have. On Wayland it runs through XWayland; `--features wayland` adds speaking
+Wayland itself, with `CHRISCORD_WAYLAND=1` (files can't be dropped on it there).
+
+Optional, and only that feature is missing without them: GTK 3, `zenity` or `kdialog` to choose
+files; Enchant 2 and a dictionary for spelling; `ffmpeg` to convert videos; `pw-play`, `paplay`
+or `aplay` for sounds; a keyring (GNOME Keyring, KWallet) to keep "Keep me signed in" in.
+
+**Windows** builds and has been run under Wine, where its window is pixel for pixel the Linux
+one; it hasn't been tried on a real Windows machine. **macOS** has the code it needs but has
+never been compiled. Neither finds games or checks spelling yet.
 
 ## Trying it safely
 
@@ -47,6 +48,7 @@ Or against a pretend server with pretend people (needs Python's `cryptography`, 
 
     python3 tools/devserver.py          # then add the server localhost:7071
 
+It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to search.
 `--theme` gives it a look of its own, `--member` gives you only the usual permissions.
 
 ## How it's put together
@@ -56,14 +58,20 @@ Or against a pretend server with pretend people (needs Python's `cryptography`, 
     src/e2ee.rs      message, key-box and file formats
     src/files.rs     sending and fetching files, encrypted as they go
     src/pins.rs      what's remembered about people's keys
-    src/crypto/      OpenSSL, plus Argon2id, ML-KEM-768 and ML-DSA-65
-    src/net/         TLS with certificate pinning, HTTP, WebSocket
+    src/crypto/      aws-lc, and RustCrypto's Argon2id, ML-KEM-768 and ML-DSA-65
+    src/net/         TLS (rustls) with certificate pinning, HTTP, WebSocket
     src/prefs.rs     where settings are kept, and which file each is in
-    src/cloud.rs     changing a chriscord.app account; bots.rs: making bots; games.rs: "Playing …"
-    src/ui/          gfx.rs draws, x11.rs is the window, the rest is the app
-                     (menu.rs: right-click menus, settings.rs: the settings pages)
+    src/cloud.rs     the chriscord.app account: signing in, syncing, changing it
+    src/remember.rs  "Keep me signed in": the same saved sign-in as the Go client's
+    src/lanes.rs     encrypted connections to plugins
+    src/search.rs    reading a search, and matching messages to it; preview.rs: link previews
+    src/bots.rs      making bots; games.rs: "Playing …"
+    src/ui/          gfx.rs draws, win.rs is the window, the rest is the app:
+                     signin.rs, chat.rs, suggest.rs (@, : and / while typing), results.rs
+                     (search and pins), profile.rs, plugins.rs, popups.rs (downloads, stickers,
+                     status, the picture viewer), menu.rs, settings.rs
 
-`roster.rs`, `e2ee.rs`, `pins.rs`, `cloud.rs` and `bots.rs` have to stay in step with the Go
+`roster.rs`, `e2ee.rs`, `pins.rs`, `cloud.rs`, `lanes.rs`, `remember.rs` and `bots.rs` have to stay in step with the Go
 client. Settings the two share are in the Go client's files; ones it keeps inside its web
 page (audio devices, keybinds, per-person volume, auto-join) are in `chriscord_rust.json`.
 
@@ -73,5 +81,7 @@ page (audio devices, keybinds, per-person volume, auto-join) are in `chriscord_r
     python3 tools/check_crypto.py                        # against OpenSSL's, both ways
     python3 tools/test_engine.py                         # the engine against the dev server
     tools/gocheck/run.sh ../chriscord-client-go          # against the Go client's own code
+    tools/gocheck/cloud/run.sh ../chriscord-client-go    # online accounts, made and used by each
 
-`CHRISCORD_TIMING=1` prints how long each frame took; `CHRISCORD_SHOT=x.png` saves each one.
+`CHRISCORD_TIMING=1` prints how long each frame took; `CHRISCORD_SHOT=x.png` saves each one, with
+what can be clicked where, which `tools/press.py` uses to work the window from a script.

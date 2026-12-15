@@ -5,7 +5,7 @@ use super::*;
 const TAGLINE: &str = "Self-hosted chat — your server, your rules.";
 
 impl App {
-    fn heading(&mut self, cx: f64, y: f64) {
+    pub fn heading(&mut self, cx: f64, y: f64) {
         let l = self.g.layout("CHRISCORD", st(32.0, 800).spacing(4.0), &[]);
         self.logo(cx - l.w / 2.0, y, 32.0, accent());
         let s = self.g.layout(TAGLINE, st(14.4, 400), &[]);
@@ -25,57 +25,6 @@ impl App {
         b.h + 12.0
     }
 
-    pub fn gate(&mut self, a: Rect) {
-        let accounts = self.accounts.clone();
-        let err = if self.error.is_empty() { 0.0 } else { self.g.layout(&self.error, st(13.6, 400).wrap(332.0, 18.0), &[]).h + 30.0 };
-        let rows = accounts.len().min(4) as f64;
-        let h = err + if self.creating { 404.0 + if accounts.is_empty() { 0.0 } else { 32.0 } } else { 291.0 + rows * 58.0 };
-        let w = 420f64.min(a.w - 40.0);
-        let c = r(a.x + ((a.w - w) / 2.0).floor(), a.y + ((a.h - h) / 2.0).floor(), w, h);
-        self.g.round(c, 12.0, bg1());
-        self.g.border(c, 12.0, 1.0, line());
-        let (x, w) = (c.x + 31.0, c.w - 62.0);
-        self.heading(c.mid().0, c.y + 33.0);
-        let mut y = c.y + 119.0;
-        if self.creating {
-            y += self.problem(x, y, w);
-            for (b, name, hint) in [(Box_::Name, "USERNAME", "How you'll appear everywhere"), (Box_::New, "PASSPHRASE", "Protects your account key at rest"), (Box_::Again, "CONFIRM PASSPHRASE", "Type it again")] {
-                self.label(name, x, y);
-                self.input_box(b, r(x, y + 20.0, w, 37.0), hint);
-                y += 71.0;
-            }
-            self.button(if self.busy { "Creating…" } else { "Create Account" }, r(x, y + 6.0, w, 30.0), 13.6, accent(), WHITE, Act::Create);
-            if !accounts.is_empty() { self.link_line("Already have one? ", "Sign in", c.mid().0, y + 60.0, Act::ShowCreate(false)); }
-            return;
-        }
-        for s in accounts.iter().take(4) {
-            let (b, on) = (r(x, y, w, 52.0), s.slug == self.picked);
-            self.g.round(b, 8.0, if on { bg2() } else { bg0() });
-            self.g.border(b, 8.0, 1.0, if on { accent() } else if self.hot(b) { accent_dim() } else { line() });
-            if !self.pics.contains_key(&s.slug) { let p = s.pfp.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Image::decode(&d, 160.0)); self.pics.insert(s.slug.clone(), p.map_or(Pic::Failed, Pic::Got)); }
-            let av = r(x + 11.0, y + 9.0, 34.0, 34.0);
-            if let Some(Pic::Got(i)) = self.pics.get(&s.slug) { self.g.image(i, av, 17.0, 1.0); } else { self.avatar(&s.username, av.x, av.y, 34.0, 16.0, 1.0); }
-            self.g.textc(&s.username, x + 55.0, b.mid().1, st(16.0, 600).max(w - 100.0), strong());
-            if on { self.g.icon("check", b.right() - 30.0, b.mid().1 - 9.0, 18.0, accent()); }
-            self.hit(b, Act::Pick(s.slug.clone()), Cursor::Hand, "");
-            y += 58.0;
-        }
-        y += 8.0 + self.problem(x, y + 8.0, w);
-        self.label("PASSPHRASE", x, y);
-        self.input_box(Box_::Pass, r(x, y + 19.0, w, 37.0), "Unlock your account");
-        self.button(if self.busy { "Unlocking…" } else { "Unlock" }, r(x, y + 74.0, w, 30.0), 13.6, accent(), WHITE, Act::Unlock);
-        self.link_line("Not you? ", "Create another account", c.mid().0, y + 128.0, Act::ShowCreate(true));
-    }
-
-    fn link_line(&mut self, a: &str, b: &str, cx: f64, cy: f64, act: Act) {
-        let s = st(13.28, 400);
-        let (la, lb) = (self.g.layout(a, s, &[]), self.g.layout(b, s, &[]));
-        let x = cx - (la.w + lb.w) / 2.0;
-        self.g.draw(&la, x, cy - la.h / 2.0, muted());
-        self.g.draw(&lb, x + la.w, cy - lb.h / 2.0, accent());
-        self.hit(r(x + la.w, cy - 10.0, lb.w, 20.0), act, Cursor::Hand, "");
-    }
-
     pub fn server_list(&mut self, a: Rect) {
         let w = 480f64.min(a.w - 40.0);
         let (x, cx) = (a.x + ((a.w - w) / 2.0).floor(), a.mid().0);
@@ -87,7 +36,7 @@ impl App {
             self.hit(c, Act::Server(i), Cursor::Arrow, "");
             self.g.round(c, 10.0, bg1());
             self.g.border(c, 10.0, 1.0, if self.hot(c) { accent_dim() } else { line() });
-            self.server_icon(&s.name, r(x + 20.0, y + 21.0, 44.0, 44.0), 22.0, 20.8);
+            self.server_icon(&s.domain, &s.name, r(x + 20.0, y + 21.0, 44.0, 44.0), 22.0, 20.8);
             let tw = w - 76.0 - 150.0;
             self.g.text(&s.name, x + 76.0, y + 17.0, st(16.0, 700).max(tw), strong());
             self.g.text(&s.domain, x + 76.0, y + 38.5, st(12.48, 400).max(tw), muted());
@@ -119,37 +68,47 @@ impl App {
         self.tool("settings", r(lo.right() + 8.0, lo.y, 28.0, 26.0), 17.0, muted(), Act::Settings("profile"), "Settings");
     }
 
-    pub fn server_icon(&mut self, name: &str, a: Rect, q: f64, font: f64) {
+    /// A server's picture (as it was when you were last there), or its initial.
+    pub fn server_icon(&mut self, domain: &str, name: &str, a: Rect, q: f64, font: f64) {
+        let file = icon_file(domain);
+        if self.picture(&format!("server:{}", crate::net::host_port(domain)), a, q, |_| Some(std::fs::read(&file).ok().and_then(|d| Image::decode(&d, 192.0)).map_or(Pic::Failed, Pic::Got))) { return; }
         self.g.round(a, q, avatar_colour(name));
         let f: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
         self.g.centre(&f, a, st(font, 700), WHITE);
     }
+    /// The server's picture has come ("" for none): kept for next time.
+    pub fn got_server_icon(&mut self, domain: &str, d: &[u8]) {
+        let f = icon_file(domain);
+        if d.is_empty() { let _ = std::fs::remove_file(&f); } else { let _ = util::write_atomic(&f, d); }
+        self.x.icons.remove(&format!("server:{}", crate::net::host_port(domain)));
+    }
 
     pub fn paint_dialog(&mut self, d: &Dialog, a: Rect) {
-        if let Dialog::Status = d { return self.status_menu(a); }
-        if let Dialog::Profile(u, at) = d { self.links.clear(); return self.paint_profile(u, *at, a); }
+        match d { Dialog::Profile(..) | Dialog::Plugin(_) | Dialog::Downloads | Dialog::Stickers => self.links.clear(), _ => {} }
+        match d {
+            Dialog::Profile(u, at, place) => return self.paint_profile(u, *at, *place, a),
+            Dialog::Plugin(id) => return self.paint_plugin(id, a),
+            Dialog::Downloads => return self.paint_downloads(a),
+            Dialog::Stickers => return self.paint_stickers(a),
+            _ => {}
+        }
         if let Dialog::Emoji(to, from) = d { self.links.clear(); return self.paint_picker(a, to, *from); }
         self.hits.clear(); // nothing behind it can be clicked
         self.links.clear();
-        self.g.rect(a, 0x00000000 | if matches!(d, Dialog::Picture(_)) { 0xd9 } else { 0x99 });
+        self.g.rect(a, 0x00000000 | if matches!(d, Dialog::Picture(_)) { 0xe0 } else { 0x99 });
         self.hit(a, Act::CloseDialog, Cursor::Arrow, "");
         match d {
             Dialog::Ask(q) => return self.paint_ask(q, a),
             Dialog::Programs => return self.paint_programs(a),
             Dialog::Token { title, text, token, link, saved, ok } => return self.paint_token(title, text, token, link, saved, *ok, a),
             Dialog::Text(name, t) => return self.paint_text(name, t, a),
+            Dialog::Custom => return self.paint_custom(a),
+            Dialog::Picture(k) => return self.paint_view(k, a),
             _ => {}
-        }
-        if let Dialog::Picture(k) = d {
-            let Some((Pic::Got(i), at)) = self.files.get_mut(k) else { return };
-            *at = Instant::now();
-            let s = ((a.w - 80.0) / i.w).min((a.h - 80.0) / i.h).min(1.5);
-            let (w, h) = (i.w * s, i.h * s);
-            return self.g.image(i, r(a.mid().0 - w / 2.0, a.mid().1 - h / 2.0, w, h), 4.0, 1.0);
         }
         let w = 420f64.min(a.w * 0.95);
         let (title, text, h) = match d {
-            Dialog::Add => ("Add a Server", "Enter the address its owner gave you.".to_string(), 288.0),
+            Dialog::Add => ("Add a Server", "Enter the address its owner gave you, or paste an invite link.".to_string(), 288.0),
             Dialog::Forget(i) => ("Remove server?", format!("{} is taken off your list. You stay a member, and can add it again.", self.servers.get(*i).map_or("It", |s| &s.name)), 170.0),
             _ => ("Delete message?", "It's deleted for everyone. This can't be undone.".to_string(), 152.0),
         };
@@ -168,7 +127,7 @@ impl App {
                 let mut y = b.y + 96.0;
                 y += self.problem(x, y, w);
                 self.label("SERVER ADDRESS", x, y);
-                self.input_box(Box_::Addr, r(x, y + 19.0, w, 37.0), "chat.example.com or 192.168.1.10:7070");
+                self.input_box(Box_::Addr, r(x, y + 19.0, w, 37.0), "chat.example.com, or an invite link");
                 self.label("JOIN KEY (IF IT HAS ONE)", x, y + 68.0);
                 self.input_box(Box_::Key, r(x, y + 87.0, w, 37.0), "Leave empty if you're a member already");
                 (if self.joining.is_empty() { "Connect" } else { "Connecting…" }, Act::AddGo, accent(), 104.0)
@@ -202,23 +161,6 @@ impl App {
         self.g.pop();
     }
 
-    fn status_menu(&mut self, a: Rect) {
-        self.hit(a, Act::CloseDialog, Cursor::Arrow, "");
-        let b = r(a.x + 64.0, a.bottom() - 74.0 - 124.0, 210.0, 118.0);
-        self.g.round(b, 8.0, bg2());
-        self.g.border(b, 8.0, 1.0, line());
-        self.hit(b, Act::None, Cursor::Arrow, "");
-        for (i, (s, name)) in [("online", "Online"), ("idle", "Away"), ("invisible", "Invisible")].into_iter().enumerate() {
-            let x = r(b.x + 6.0, b.y + 6.0 + 36.0 * i as f64, b.w - 12.0, 34.0);
-            let hot = self.hot(x);
-            if hot || self.status == s { self.g.round(x, 5.0, bg3()); }
-            let (dx, dy) = (x.x + 16.0, x.mid().1);
-            self.presence(s, dx, dy, 5.0, if hot || self.status == s { bg3() } else { bg2() });
-            self.g.textc(name, x.x + 32.0, dy, st(14.4, 400), if self.status == s { strong() } else { ink() });
-            self.hit(x, Act::SetStatus(s), Cursor::Hand, "");
-        }
-    }
-
     pub fn presence(&self, s: &str, x: f64, y: f64, q: f64, back: Col) {
         match s {
             "online" => self.g.circle(x, y, q, GREEN),
@@ -228,3 +170,5 @@ impl App {
         }
     }
 }
+
+fn icon_file(domain: &str) -> std::path::PathBuf { util::cache_dir().join("server-icons").join(crate::net::host_port(domain).replace(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-', "_")) }

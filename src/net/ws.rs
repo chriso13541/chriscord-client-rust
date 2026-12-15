@@ -5,36 +5,19 @@
 use super::{tls::Conn, Addr, Kind, NetErr};
 use crate::{crypto, util};
 use std::collections::VecDeque;
-use std::ffi::{c_int, c_ulong};
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[repr(C)]
-pub struct PollFd { pub fd: c_int, pub events: i16, pub revents: i16 }
-extern "C" {
-    pub fn poll(f: *mut PollFd, n: c_ulong, ms: c_int) -> c_int;
-    fn SHA1(d: *const u8, n: usize, o: *mut u8) -> *mut u8;
-}
-
-/// A pipe that wakes a thread out of poll().
-pub struct Wake { r: std::io::PipeReader, w: std::io::PipeWriter }
-impl Wake {
-    pub fn new() -> Wake { let (r, w) = std::io::pipe().expect("no pipe"); Wake { r, w } }
-    pub fn fd(&self) -> c_int { std::os::fd::AsRawFd::as_raw_fd(&self.r) }
-    pub fn wake(&self) { let _ = (&self.w).write(&[1]); }
-    pub fn drain(&self) { let _ = (&self.r).read(&mut [0; 512]); }
-}
-
-struct Out { q: Mutex<(VecDeque<Vec<u8>>, bool)>, wake: Wake }
+struct Out { q: Mutex<(VecDeque<Vec<u8>>, bool)>, wake: polling::Poller }
 
 /// The sending side. Dropping it says goodbye and closes.
 pub struct Ws(Arc<Out>);
 impl Ws {
-    pub fn send(&self, text: String) { self.0.q.lock().unwrap().0.push_back(frame(1, text.as_bytes())); self.0.wake.wake(); }
+    pub fn send(&self, text: String) { self.0.q.lock().unwrap().0.push_back(frame(1, text.as_bytes())); let _ = self.0.wake.notify(); }
 }
 impl Drop for Ws {
-    fn drop(&mut self) { let mut q = self.0.q.lock().unwrap(); q.0.push_back(frame(8, &1000u16.to_be_bytes())); q.1 = true; drop(q); self.0.wake.wake(); }
+    fn drop(&mut self) { let mut q = self.0.q.lock().unwrap(); q.0.push_back(frame(8, &1000u16.to_be_bytes())); q.1 = true; drop(q); let _ = self.0.wake.notify(); }
 }
 
 fn frame(op: u8, data: &[u8]) -> Vec<u8> {
@@ -68,22 +51,24 @@ pub fn open(base: &str, path: &str, on: impl Fn(Event) + Send + 'static) -> Resu
         match c.read(&mut tmp) { Ok(0) | Err(_) => return Err(net("the server hung up")), Ok(n) => buf.extend_from_slice(&tmp[..n]) }
     };
     let head = String::from_utf8_lossy(&buf[..end]).to_string();
-    let mut sha = [0u8; 20];
-    let k = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    unsafe { SHA1(k.as_ptr(), k.len(), sha.as_mut_ptr()) };
+    let sha = crypto::sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
     let accept = head.lines().filter_map(|l| l.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case("sec-websocket-accept")).map(|(_, v)| v.trim().to_string());
     if head.get(9..12) != Some("101") || accept != Some(util::b64(&sha)) { return Err(net(head.lines().next().unwrap_or("bad answer"))); }
     buf.drain(..end);
     c.nonblocking().map_err(|e| net(&e.to_string()))?;
-    let out = Arc::new(Out { q: Mutex::new((VecDeque::new(), false)), wake: Wake::new() });
+    let out = Arc::new(Out { q: Mutex::new((VecDeque::new(), false)), wake: polling::Poller::new().map_err(|e| net(&e.to_string()))? });
     let o = out.clone();
-    std::thread::Builder::new().name("ws".into()).spawn(move || { run(c, buf, &o, &on); on(Event::Closed); }).map_err(|e| net(&e.to_string()))?;
+    std::thread::Builder::new().name("ws".into()).spawn(move || {
+        // (The connection is taken out of the poller before it's closed.)
+        if unsafe { o.wake.add(c.sock(), polling::Event::readable(1)) }.is_ok() { run(&mut c, buf, &o, &on); let _ = o.wake.delete(c.sock()); }
+        on(Event::Closed);
+    }).map_err(|e| net(&e.to_string()))?;
     Ok(Ws(out))
 }
 
 const MAX_MSG: usize = 64 << 20;
 
-fn run(mut c: Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
+fn run(c: &mut Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());
     let mut pending: Vec<u8> = vec![];
     let mut message: Vec<u8> = vec![];
@@ -91,6 +76,7 @@ fn run(mut c: Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
     // The server's gone; what it said last (why you were kicked, say) came
     // in the same breath and is still to be read.
     let mut over = false;
+    let mut events = polling::Events::new();
     loop {
         // Whole frames so far
         let mut used = 0;
@@ -123,7 +109,9 @@ fn run(mut c: Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
                 Err(_) => return,
             }
         }
-        if closing && pending.is_empty() || heard.elapsed() > Duration::from_secs(15) { return; }
+        if c.unsent() { if let Err(e) = c.flush() { if e.kind() != ErrorKind::WouldBlock { return; } } }
+        let unsent = !pending.is_empty() || c.unsent();
+        if closing && !unsent || heard.elapsed() > Duration::from_secs(15) { return; }
 
         let mut read = false;
         loop {
@@ -135,9 +123,8 @@ fn run(mut c: Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
             }
         }
         if read { continue; }
-        let mut f = [PollFd { fd: c.fd(), events: if pending.is_empty() { 1 } else { 5 }, revents: 0 }, PollFd { fd: out.wake.fd(), events: 1, revents: 0 }];
-        unsafe { poll(f.as_mut_ptr(), 2, 1000) };
-        if f[1].revents != 0 { out.wake.drain(); }
+        events.clear();
+        if out.wake.modify(c.sock(), polling::Event::new(1, true, unsent)).is_err() || out.wake.wait(&mut events, Some(Duration::from_secs(1))).is_err() { return; }
     }
 }
 
