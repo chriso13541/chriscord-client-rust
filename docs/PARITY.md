@@ -19,8 +19,15 @@
 - Plugins: their buttons, panels and answers, pinning and blocking; encrypted connections to them
 - Search, with from:, has:, in:, date:, before: and after:, suggestions, and jumping to what's
   found; pinned messages; reading an old part of a channel and back to the present
-- Pictures: sharp at any size, animated, spoilers, linked pictures, and a viewer with zooming,
-  dragging, saving and copying. Saving files, with the downloads list
+- Pictures: sharp at any size, spoilers, linked pictures, and a viewer with zooming, dragging,
+  saving and copying. Saving files, with the downloads list
+- GIFs, animated WebP and animated PNG, of any length: in the chat, the viewer, stickers, a
+  server's emoji, banners and profile pictures. In the chat they go round five times and then
+  rest until you point at them, as in the Go client. Someone's picture plays in their card, and
+  when you point at it by a message or in the member list
+- Animations: a picture flies out of the chat into the viewer and back, the search box grows
+  and shrinks, side panels slide, and dialogs, menus, settings and screens fade. Appearance has
+  a switch for it
 - Sending files: the + button, drag and drop, pasting; several at once, with progress, spoilers,
   retrying and the server's size limit. Encrypted here, names only in the message
 - The emoji picker with search and recents, a server's own emoji, the sticker picker
@@ -55,7 +62,8 @@ For those, use the Go client; it's the same account and the same folder.
 1. Voice. `webrtc-rs` (the server uses it already) or calling the same libraries the Go client
    does; the call's key exchange is in e2ee.go and e2ee_frame.go.
 2. Screen sharing and camera. Video wants the graphics card where there is one: `wgpu` for the
-   video tiles alone, with the CPU as the fallback.
+   video tiles alone, with the CPU as the fallback. Capturing the screen and encoding it
+   don't go through whatever draws the window, so this doesn't need GPUI either.
 3. Invites and the member list's approvals, so a server can be run from here.
 
 ## Why it draws by itself, and not with GPUI
@@ -82,6 +90,18 @@ them `gfx.rs` draws shapes (zeno), text (cosmic-text, with Inter and OpenMoji bu
 pictures (resized once with Lanczos, then copied pixel for pixel). Nothing's drawn unless
 something changed. The Windows build's window, run under Wine, matches the Linux one exactly
 but for the clock times, which are in each one's own time zone.
+
+## How it moves without a graphics card
+
+`motion.rs` looks at what's open before each frame (screen, dialog, menu, panel). When that's
+changed, it keeps the window's last picture and mixes it with the new ones for 90–170 ms, so
+nothing that's drawn has to know about fading. The viewer's picture and the search box are
+drawn where they've got to. Frames are only made while something moves.
+
+A picture that's changing size is drawn from a copy of about the right size with a quick
+scaler (3 ms for 900 × 680), then once with the careful one when it stops. Pictures are
+unpacked on a thread of their own, and each GIF's frames on another, two ahead (`moving.rs`),
+so a long one takes no more memory than its file and a few frames.
 
 ## Keeping it looking the same
 

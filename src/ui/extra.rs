@@ -32,6 +32,10 @@ pub struct Extra {
     /// Text picked out in a message: its id, from, to; and whether the mouse is still down.
     pub picked: Option<(String, usize, usize)>, pub picking: bool,
     pub said_custom: Json,
+    pub motion: motion::Motion,
+    /// Whose pictures are animated; and those playing, when last shown.
+    pub lively: HashSet<String>, pub faces: HashMap<String, (Pic, Instant)>,
+    pub unpacker: Option<std::sync::mpsc::Sender<(motion::Slot, Vec<u8>, Rect, f64)>>,
     /// The message box.
     pub box_rect: Rect,
 }
@@ -50,13 +54,12 @@ impl App {
     /// (an open channel shouldn't keep the computer busy), and again while
     /// the mouse is on it.
     pub fn animate(&mut self, key: &str, i: &Image, hot: bool) {
-        if i.frames.is_empty() { return; }
-        let all: u64 = i.frames.iter().map(|f| f.0 as u64).sum::<u64>().max(1);
+        let Some(all) = i.length() else { return };
         let t = self.x.playing.entry(key.into()).or_insert_with(Instant::now);
         let mut ms = t.elapsed().as_millis() as u64;
-        if ms >= all * 5 { if hot { *t = Instant::now(); ms = 0; } else { i.play(0); return; } }
+        if ms >= all * 5 { if hot { *t = Instant::now(); ms = 0; } else { i.rewind(); return; } }
         if !self.active { return; } // not in front: it waits
-        if let Some(n) = i.play(ms) { self.tick_in(n.max(16)); }
+        if let Some((next, behind)) = i.play(ms) { *t = (*t + Duration::from_millis(behind)).min(Instant::now()); self.tick_in(next.max(5)); }
     }
     /// Something on screen will look different in this many ms.
     pub fn tick_in(&mut self, ms: u64) { let at = Instant::now() + Duration::from_millis(ms); if self.x.frame_at.is_none_or(|f| f > at) { self.x.frame_at = Some(at); } }
@@ -175,13 +178,15 @@ impl App {
 
     /// When anything here next needs the window drawn again, in ms.
     pub fn extra_wake(&self) -> Option<i32> {
-        if self.gliding() { return Some(self.win.frame_ms()); }
+        if self.gliding() || self.x.motion.on { return Some((self.win.frame_ms() - self.x.motion.drawn.map_or(0, |t| t.elapsed().as_millis() as i32)).max(0)); }
         let f = self.x.frame_at.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
         let s = self.x.said.as_ref().filter(|s| s.pending).map(|_| 1000);
         [f, s].into_iter().flatten().min()
     }
     pub fn extra_timers(&mut self) {
-        if self.gliding() { self.glide_on(); self.dirty = true; }
+        let due = self.x.motion.drawn.is_none_or(|t| t.elapsed().as_millis() as i32 >= self.win.frame_ms() - 1);
+        if self.gliding() && due { self.glide_on(); self.dirty = true; }
+        if self.x.motion.on && due { self.dirty = true; }
         if self.x.frame_at.is_some_and(|t| t <= Instant::now()) { self.x.frame_at = None; self.dirty = true; }
         // An answer that never came; ones that have been read.
         if self.x.said.as_ref().is_some_and(|s| s.at.elapsed() > Duration::from_secs(if s.pending { 10 } else if s.error { 60 } else { 120 })) { self.x.said = None; self.dirty = true; }

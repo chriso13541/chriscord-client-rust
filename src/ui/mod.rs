@@ -14,6 +14,8 @@ mod field;
 mod gfx;
 mod icons;
 mod menu;
+mod motion;
+mod moving;
 pub mod pick;
 mod plugins;
 mod popups;
@@ -83,7 +85,7 @@ pub enum Note { Engine(Ev), Preview(u64, Option<Image>), Picked(Result<Vec<std::
     Chosen(&'static str, Result<Option<std::path::PathBuf>, String>),
     Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>),
     /// A background picture, softened and ready.
-    Backdrop(u64, Option<Image>) }
+    Backdrop(u64, Option<Image>), Unpacked(motion::Slot, Option<Image>) }
 
 pub struct Hit { at: Rect, act: Act, cursor: Cursor, tip: &'static str }
 
@@ -294,6 +296,7 @@ impl App {
         // (X sends an event after every frame, so "each time round" is a loop).
         let beat = (self.caret(), if self.typing.is_empty() { 0 } else { self.last_key.elapsed().as_millis() / 250 });
         if n != self.toasts.len() + self.typing.len() || beat != self.beat { self.beat = beat; self.dirty = true; }
+        if self.x.faces.len() > 4 { self.x.faces.retain(|_, f| matches!(f.0, Pic::Asked) || f.1.elapsed() < Duration::from_secs(20)); }
         if self.files.len() > 24 { self.files.retain(|_, f| f.1.elapsed() < Duration::from_secs(60)); }
     }
 
@@ -309,6 +312,7 @@ impl App {
             Note::Encoder(f, n) => if let Some(s) = &mut self.set { (s.ffmpeg, s.nvenc) = (f, Some(n)); },
             Note::Programs(p) => if let Some(s) = &mut self.set { s.programs = Some(p); },
             Note::Backdrop(no, i) => if no == self.backdrop_no { self.backdrop = i; },
+            Note::Unpacked(what, i) => self.unpacked(what, i),
             Note::Picked(r) => { self.picking = false; match r { Ok(p) => self.add_files(p), Err(e) => self.toast(e) } }
         }
     }
@@ -342,9 +346,9 @@ impl App {
             Ev::Profile(u) => { if let Some(p) = self.profiles.get_mut(&u) { p.asked = false; } }
             Ev::Blob { what, note, data } => match what {
                 "icon" => self.got_server_icon(&note, &data),
-                "view" => self.viewed(&note, &data),
+                "view" => self.unpack(motion::Slot::View(note), data),
                 "theme" => { self.server_pic = Some(Arc::new(data)).filter(|d| !d.is_empty()); self.dress(); }
-                _ => if let Some(p) = self.profiles.get_mut(&note) { p.banner = Image::decode(&data, 680.0); },
+                _ => self.unpack(motion::Slot::Banner(note), data),
             },
             Ev::Answer { what, note, got } => match (what, got) {
                 ("roles", Ok(j)) => self.got_roles(&j),
@@ -366,10 +370,10 @@ impl App {
                 Ok(t) if !t.contains('\0') => if id.starts_with("file-copy:") { self.win.copy(&t); self.toast("File contents copied"); } else { self.text_scroll = 0.0; self.dialog = Some(Dialog::Text(id[10..].into(), t)); self.focus(None); },
                 _ => self.toast("Couldn’t read that file as text"),
             },
-            Ev::File(id, d) if id.starts_with("view:") => self.viewed(&id[5..], &d),
-            Ev::File(id, d) if id.starts_with("image-copy:") => match Image::decode(&d, 4096.0) { Some(i) => { self.win.copy_picture(&i); self.toast("Image copied"); } None => self.toast("Could not copy the image") },
+            Ev::File(id, d) if id.starts_with("view:") => self.unpack(motion::Slot::View(id[5..].into()), d),
+            Ev::File(id, d) if id.starts_with("image-copy:") => match Image::still(&d, 4096.0) { Some(i) => { self.win.copy_picture(&i); self.toast("Image copied"); } None => self.toast("Could not copy the image") },
             Ev::Emoji(e) => { self.emoji = e; self.chans.values_mut().for_each(|c| c.heights.clear()); }
-            Ev::EmojiPicture(id, d) => { let p = Image::decode(&d, 160.0).map_or(Pic::Failed, Pic::Got); if matches!(p, Pic::Failed) { self.chans.values_mut().for_each(|c| c.heights.clear()); } self.emoji_pics.insert(id, p); }
+            Ev::EmojiPicture(id, d) => self.unpack(motion::Slot::Emoji(id), d),
             Ev::Progress(id, p) => self.progress(id, p),
             Ev::Uploaded(id, m) => self.uploaded(id, m),
             Ev::UploadFailed { id, short, why } => self.upload_failed(id, short, why),
@@ -388,8 +392,8 @@ impl App {
             Ev::Reply(plugin, board, text, bad) => self.plugin_said(plugin, board, text, bad),
             Ev::Notice(n) => { let v = self.x.notices.entry(n.board.clone()).or_default(); v.retain(|x| x.id != n.id || n.id.is_empty()); v.push(n); if v.len() > 50 { v.remove(0); } }
             Ev::Stickers(v) => self.x.stickers = v,
-            Ev::StickerPicture(id, d) => { let p = Image::decode(&d, 320.0).map_or(Pic::Failed, Pic::Got); self.x.sticker_pics.insert(id, p); self.chans.values_mut().for_each(|c| c.heights.clear()); }
-            Ev::Web(u, d) => { let k = format!("web:{u}"); if self.x.view.key() == k { self.viewed(&k, &d); } else { self.x.icons.insert(k, Image::decode(&d, 1400.0).map_or(Pic::Failed, Pic::Got)); self.chans.values_mut().for_each(|c| c.heights.clear()); } }
+            Ev::StickerPicture(id, d) => self.unpack(motion::Slot::Sticker(id), d),
+            Ev::Web(u, d) => { let k = format!("web:{u}"); self.unpack(if self.x.view.key() == k { motion::Slot::View(k) } else { motion::Slot::Web(u) }, d); }
             Ev::Identity(u, j) => { self.x.who.insert(u, j); }
             Ev::Download { id, state } => self.loaded(id, state),
             Ev::LoggedOut => { self.set = None; self.tried_auto = false; self.screen = Screen::Gate; self.leave(); self.focus(Some(Box_::Pass)); }
@@ -439,8 +443,8 @@ impl App {
             Ev::People(p) => self.people = p,
             Ev::Typing(u, on) => { if on { self.typing.insert(u, Instant::now()); } else { self.typing.remove(&u); } }
             Ev::Voice(v) => self.voice = v,
-            Ev::Picture(u, d) => { self.pics.insert(u, Image::decode(&d, 160.0).map_or(Pic::Failed, Pic::Got)); }
-            Ev::File(id, d) => { self.files.insert(id.clone(), (Image::decode(&d, 1400.0).map_or(Pic::Failed, Pic::Got), Instant::now())); if let Some(m) = id.rsplit_once('#') { self.chans.values_mut().for_each(|c| { c.heights.remove(m.0); }); } }
+            Ev::Picture(u, d) => self.got_face(u, d),
+            Ev::File(id, d) => self.unpack(motion::Slot::File(id), d),
             Ev::SendFailed { tag: 0, why } => self.toast(format!("That wasn’t sent: {why}")),
             Ev::SendFailed { tag, why } => self.not_sent(tag, why),
             Ev::Toast(t) => self.toast(t),
@@ -533,6 +537,7 @@ impl App {
 
     fn paint(&mut self) {
         let (pw, ph, k) = (self.win.pw, self.win.ph, self.scale());
+        self.motion_start();
         self.g.begin(pw, ph, k);
         self.hits.clear();
         self.links.clear();
@@ -545,12 +550,15 @@ impl App {
             if let Some(i) = &self.backdrop { self.g.image(i, all, 0.0, 1.0); self.g.rect(all, self.dim); self.g.rect(if self.screen == Screen::Chat { r(0.0, 0.0, all.w, TITLE) } else { all }, fade(bg0(), 0.45)); }
             match self.screen { Screen::Gate => self.gate(body), Screen::Servers => self.server_list(body), Screen::Chat => self.chat(body) }
         }
+        self.view_leaving(body);
         self.cold = self.menu.is_some();
         if let Some(d) = self.dialog.take() { self.paint_dialog(&d, body); self.dialog = Some(d); }
         self.cold = false;
         self.paint_toasts(all);
         self.title_bar(all);
         self.paint_menu(body);
+        self.motion_end();
+        self.view_over();
         self.tooltip(all);
         self.g.end();
         self.win.present(&self.g.px.borrow());
@@ -627,7 +635,7 @@ impl App {
         let Some(d) = data else { self.backdrop = None; return };
         // Unpacked and softened on a thread of its own: it's a big picture.
         let (post, no, blur) = (self.post.clone(), self.backdrop_no, or("blur", 30) as f64 * 0.3);
-        std::thread::spawn(move || post(Note::Backdrop(no, Image::decode(&d, 1920.0).map(|i| if blur >= 1.0 { i.soften(blur) } else { i }))));
+        std::thread::spawn(move || post(Note::Backdrop(no, Image::still(&d, 1920.0).map(|i| if blur >= 1.0 { i.soften(blur) } else { i }))));
     }
     /// The channel and member lists' background: see-through over a picture.
     fn pane(&self) -> Col { if self.backdrop.is_some() { fade(bg1(), 0.72) } else { bg1() } }

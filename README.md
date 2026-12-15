@@ -49,7 +49,7 @@ Or against a pretend server with pretend people (needs Python's `cryptography`, 
     python3 tools/devserver.py          # then add the server localhost:7071
 
 It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to search.
-`--theme` gives it a look of its own, `--member` gives you only the usual permissions.
+`--pictures FOLDER` has bob post what's in there (GIFs, say). `--theme` gives it a look of its own, `--member` gives you only the usual permissions.
 
 ## How it's put together
 
@@ -69,7 +69,8 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
     src/ui/          gfx.rs draws, win.rs is the window, the rest is the app:
                      signin.rs, chat.rs, suggest.rs (@, : and / while typing), results.rs
                      (search and pins), profile.rs, plugins.rs, popups.rs (downloads, stickers,
-                     status, the picture viewer), menu.rs, settings.rs
+                     status, the picture viewer), menu.rs, settings.rs, motion.rs (fades and movement),
+                     moving.rs (GIFs)
 
 `roster.rs`, `e2ee.rs`, `pins.rs`, `cloud.rs`, `lanes.rs`, `remember.rs` and `bots.rs` have to stay in step with the Go
 client. Settings the two share are in the Go client's files; ones it keeps inside its web

@@ -53,7 +53,7 @@ impl App {
         let on = self.focus == Some(Box_::Search);
         let text = self.boxes[&Box_::Search].text.clone();
         let wide = on || !text.is_empty();
-        let w = if wide { 340f64.min(room) } else { 180.0 };
+        let w = self.size("search", if wide { 340f64.min(room) } else { 180.0 }, 190.0).min(room.max(180.0));
         let s = r(right - w, cy - 15.0, w, 30.0);
         self.x.res.at = s;
         self.g.round(s, 6.0, bg2());

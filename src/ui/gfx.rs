@@ -10,7 +10,7 @@
 
 use super::icons::ICONS;
 use cosmic_text as ct;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -64,7 +64,7 @@ pub type Marks = Vec<(std::ops::Range<usize>, Mark)>;
 // ── Pixels ───────────────────────────────────────────────────────────────────
 
 /// A colour as a pixel: alpha, red, green, blue, multiplied by the alpha.
-fn pixel(c: Col) -> u32 { let a = c & 255; if a == 255 { return 0xff000000 | c >> 8; } let f = |s: u32| ((c >> s & 255) * a + 127) / 255; a << 24 | f(24) << 16 | f(16) << 8 | f(8) }
+pub fn pixel(c: Col) -> u32 { let a = c & 255; if a == 255 { return 0xff000000 | c >> 8; } let f = |s: u32| ((c >> s & 255) * a + 127) / 255; a << 24 | f(24) << 16 | f(16) << 8 | f(8) }
 /// `k`/255 of a pixel.
 #[inline(always)]
 fn part(p: u32, k: u32) -> u32 {
@@ -135,27 +135,47 @@ struct Sized_ { w: i32, h: i32, px: Rc<Vec<u32>>, used: u64 }
 /// A decoded picture: its pixels (alpha, red, green, blue; colours multiplied
 /// by alpha), and copies of it at the sizes it's been shown at. Those are made
 /// once, carefully (that's what keeps it sharp), then only copied.
-pub struct Image { pub px: Vec<u32>, pub w: f64, pub h: f64, pub full: (i64, i64), sized: RefCell<Vec<Sized_>>, /** The rest of an animation, if it moves: how long each is shown (ms), and its pixels. */ pub frames: Vec<(u32, Vec<u32>)>, now: Cell<usize> }
+pub struct Image { pub px: Vec<u32>, pub w: f64, pub h: f64, pub full: (i64, i64), sized: RefCell<Vec<Sized_>>, /** A copy of a big one at half the size, for while it moves. */ near: Option<Box<Image>>, /** The rest of it, if it's animated. */ reel: RefCell<Option<super::moving::Reel>> }
 unsafe impl Send for Image {} // only ever used by whoever has it
 
-fn resize(px: &[u32], w: usize, h: usize, from: Rect, to: (usize, usize)) -> Vec<u32> {
+fn resize(px: &[u32], w: usize, h: usize, from: Rect, to: (usize, usize)) -> Vec<u32> { resized(px, w, h, from, to, false) }
+/// `fast`: good enough while it's moving.
+fn resized(px: &[u32], w: usize, h: usize, from: Rect, to: (usize, usize), fast: bool) -> Vec<u32> {
     use fast_image_resize as fr;
     if (w, h) == to && from == r(0.0, 0.0, w as f64, h as f64) { return px.to_vec(); }
+    if fast && from.w <= to.0 as f64 * 2.2 && from.h <= to.1 as f64 * 2.2 { return stretched(px, w, h, from, to); }
     let src = unsafe { std::slice::from_raw_parts(px.as_ptr().cast::<u8>(), px.len() * 4) };
     let mut out = vec![0u32; to.0 * to.1];
     let dst = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), out.len() * 4) };
     let (Ok(s), Ok(mut d)) = (fr::images::ImageRef::new(w as u32, h as u32, src, fr::PixelType::U8x4), fr::images::Image::from_slice_u8(to.0 as u32, to.1 as u32, dst, fr::PixelType::U8x4)) else { return out };
     let down = (to.0 as f64) < from.w;
     let o = fr::ResizeOptions::new().crop(from.x.max(0.0), from.y.max(0.0), from.w.min(w as f64 - from.x.max(0.0)), from.h.min(h as f64 - from.y.max(0.0)))
-        .resize_alg(fr::ResizeAlg::Convolution(if down { fr::FilterType::Lanczos3 } else { fr::FilterType::CatmullRom })).use_alpha(false); // (multiplied already)
+        .resize_alg(fr::ResizeAlg::Convolution(if fast { fr::FilterType::Bilinear } else if down { fr::FilterType::Lanczos3 } else { fr::FilterType::CatmullRom })).use_alpha(false); // (multiplied already)
     let _ = fr::Resizer::new().resize(&s, &mut d, &o);
     // Sharpening can overshoot: a colour is never more than its alpha.
     for p in &mut out { let a = *p >> 24; if a < 255 { let m = |s: u32| (*p >> s & 255).min(a) << s; *p = a << 24 | m(16) | m(8) | m(0); } }
     out
 }
 
+/// The quick way: each pixel from the four nearest, in whole numbers.
+fn stretched(px: &[u32], w: usize, h: usize, from: Rect, to: (usize, usize)) -> Vec<u32> {
+    // Where each column and row comes from: the pixel, the next, and how
+    // far between them (of 256).
+    let spots = |at: f64, len: f64, n: usize, most: usize| -> Vec<(u32, u32, u32)> {
+        (0..n).map(|i| { let v = (at + (i as f64 + 0.5) * len / n as f64 - 0.5).clamp(0.0, (most - 1) as f64); (v as u32, (v as u32 + 1).min(most as u32 - 1), (v.fract() * 256.0) as u32) }).collect()
+    };
+    let (xs, ys) = (spots(from.x, from.w, to.0, w), spots(from.y, from.h, to.1, h));
+    let mix = |a: u32, b: u32, k: u32| { let j = 256 - k; (((a & 0xff00ff) * j + (b & 0xff00ff) * k) >> 8 & 0xff00ff) | (((a >> 8 & 0xff00ff) * j + (b >> 8 & 0xff00ff) * k) & 0xff00ff00) };
+    let mut out = Vec::with_capacity(to.0 * to.1);
+    for (y0, y1, ky) in ys {
+        let (a, b) = (&px[y0 as usize * w..][..w], &px[y1 as usize * w..][..w]);
+        out.extend(xs.iter().map(|&(x0, x1, kx)| mix(mix(a[x0 as usize], a[x1 as usize], kx), mix(b[x0 as usize], b[x1 as usize], kx), ky)));
+    }
+    out
+}
+
 impl Image {
-    pub fn new(px: Vec<u32>, w: usize, h: usize) -> Image { Image { px, w: w as f64, h: h as f64, full: (w as i64, h as i64), sized: RefCell::default(), frames: vec![], now: Cell::new(0) } }
+    pub fn new(px: Vec<u32>, w: usize, h: usize) -> Image { Image { px, w: w as f64, h: h as f64, full: (w as i64, h as i64), sized: RefCell::default(), near: None, reel: RefCell::default() } }
     /// Pixels as red, green, blue, alpha bytes (not multiplied).
     pub fn rgba(&self) -> Vec<u8> { self.px.iter().flat_map(|p| { let a = p >> 24; let f = |s: u32| if a == 0 { 0 } else { ((p >> s & 255) * 255 / a).min(255) as u8 }; [f(16), f(8), f(0), a as u8] }).collect() }
     pub fn from_rgba(b: &[u8], w: usize, h: usize) -> Image { Image::new(b.chunks_exact(4).map(|c| pixel(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).collect(), w, h) }
@@ -218,14 +238,23 @@ impl Image {
         (t[3] > 0).then(|| rgb(t[0] / t[3] << 16 | t[1] / t[3] << 8 | t[2] / t[3]))
     }
     /// Decodes a picture, made smaller to fit `max` pixels each way (a
-    /// full-size photo would cost tens of megabytes).
+    /// full-size photo would cost tens of megabytes). One that's animated
+    /// is left as big as it is, up to a point: its frames are made to fit
+    /// as they're shown.
     pub fn decode(data: &[u8], max: f64) -> Option<Image> {
-        use image::{AnimationDecoder, ImageDecoder, ImageReader, Limits};
+        let moves = super::moving::moves(data);
+        let i = Image::still(data, if moves { max.max(2000.0) } else { max })?;
+        if moves && (i.w as i64, i.h as i64) == i.full { *i.reel.borrow_mut() = super::moving::Reel::new(data, (i.w as usize, i.h as usize)); }
+        Some(i)
+    }
+    /// The same, but never animated: its first frame.
+    pub fn still(data: &[u8], max: f64) -> Option<Image> {
+        use image::{ImageDecoder, ImageReader, Limits};
         let mut rd = ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
-        let kind = rd.format()?;
+        rd.format()?;
         let mut lim = Limits::default();
         (lim.max_image_width, lim.max_image_height, lim.max_alloc) = (Some(30000), Some(30000), Some(420 << 20)); // not one made to eat all the memory
-        rd.limits(lim.clone());
+        rd.limits(lim);
         let mut d = rd.into_decoder().ok()?;
         let turn = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
         let (w, h) = d.dimensions();
@@ -244,40 +273,30 @@ impl Image {
         let (px, w, h) = shrink(pic.into_rgba8());
         let mut out = Image::new(px, w, h);
         out.full = full;
-        // An animation's other frames, while there aren't too many of them.
-        let each = |f: image::Frames| {
-            let (mut v, mut room) = (vec![], 40usize << 20);
-            for f in f.take(400) {
-                let Ok(f) = f else { break };
-                let (n, d) = f.delay().numer_denom_ms();
-                let (px, fw, fh) = shrink(f.into_buffer());
-                if (fw, fh) != (w, h) || px.len() * 4 > room { break; }
-                room -= px.len() * 4;
-                let ms = n / d.max(1);
-                v.push((if ms < 20 { 100 } else { ms }, px)); // (as browsers do)
-            }
-            if v.len() > 1 { v } else { vec![] }
-        };
-        let cur = || std::io::Cursor::new(data);
-        match kind {
-            image::ImageFormat::Gif => if let Ok(mut d) = image::codecs::gif::GifDecoder::new(cur()) { let _ = d.set_limits(lim); out.frames = each(d.into_frames()); },
-            image::ImageFormat::WebP => if let Ok(d) = image::codecs::webp::WebPDecoder::new(cur()) { if d.has_animation() { out.frames = each(d.into_frames()); } },
-            image::ImageFormat::Png => if let Ok(d) = image::codecs::png::PngDecoder::new(cur()) { if d.is_apng().unwrap_or(false) { if let Ok(d) = d.apng() { out.frames = each(d.into_frames()); } } },
-            _ => {}
-        }
         Some(out)
     }
-    /// Shows the frame for `ms` into the animation; says when the next is due.
-    pub fn play(&self, ms: u64) -> Option<u64> {
-        if self.frames.is_empty() { return None; }
-        let all: u64 = self.frames.iter().map(|f| f.0 as u64).sum();
-        let mut t = ms % all.max(1);
-        for (i, f) in self.frames.iter().enumerate() {
-            if t < f.0 as u64 { if self.now.replace(i) != i { self.sized.borrow_mut().clear(); } return Some(f.0 as u64 - t); }
-            t -= f.0 as u64;
+    /// With copies half its size, and half that, and so on, if it's big:
+    /// so it can move and change size smoothly.
+    pub fn nimble(mut self) -> Image {
+        if self.w.max(self.h) > 700.0 && self.w.min(self.h) > 8.0 && self.reel.borrow().is_none() {
+            let (w, h) = ((self.w / 2.0).round() as usize, (self.h / 2.0).round() as usize);
+            self.near = Some(Box::new(Image::new(resized(&self.px, self.w as usize, self.h as usize, r(0.0, 0.0, self.w, self.h), (w, h), false), w, h).nimble()));
         }
-        None
+        self
     }
+    /// Ready to be shown at this size (in the window's pixels) straight away.
+    pub fn ready(self, w: f64, h: f64) -> Image { self.fitted((w.round() as i32).max(1), (h.round() as i32).max(1), u64::MAX / 2); self }
+    /// How long the animation is, if it is one.
+    pub fn length(&self) -> Option<u64> { self.reel.borrow().as_ref().map(|r| r.length()) }
+    /// Shows the frame for `ms` into it; gives how long until the next one,
+    /// and how far behind it is (Reel::play).
+    pub fn play(&self, ms: u64) -> Option<(u64, u64)> {
+        let (new, next, behind) = self.reel.borrow_mut().as_mut()?.play(ms);
+        if new { self.sized.borrow_mut().clear(); }
+        Some((next, behind))
+    }
+    /// Stops it, on its first frame.
+    pub fn rewind(&self) { if self.reel.borrow_mut().as_mut().is_some_and(|r| r.rewind()) { self.sized.borrow_mut().clear(); } }
     /// Its pixels for a place `w` by `h`, filling it (the middle of it, if
     /// the shape's different).
     fn fitted(&self, w: i32, h: i32, frame: u64) -> Rc<Vec<u32>> {
@@ -285,8 +304,10 @@ impl Image {
         if let Some(s) = v.iter_mut().find(|s| s.w == w && s.h == h) { s.used = frame; return s.px.clone(); }
         let k = (w as f64 / self.w).max(h as f64 / self.h);
         let (cw, ch) = ((w as f64 / k).min(self.w), (h as f64 / k).min(self.h));
-        let px = self.frames.get(self.now.get()).map_or(&self.px, |f| &f.1);
-        let px = Rc::new(resize(px, self.w as usize, self.h as usize, r((self.w - cw) / 2.0, (self.h - ch) / 2.0, cw, ch), (w as usize, h as usize)));
+        let reel = self.reel.borrow();
+        let px = reel.as_ref().and_then(|r| r.px.as_ref()).unwrap_or(&self.px);
+        let fast = !std::ptr::eq(px, &self.px); // the next frame's along soon
+        let px = Rc::new(resized(px, self.w as usize, self.h as usize, r((self.w - cw) / 2.0, (self.h - ch) / 2.0, cw, ch), (w as usize, h as usize), fast));
         // Sizes not shown lately go; a window being resized makes many.
         v.retain(|s| s.used + 240 > frame);
         if v.len() > 5 { let i = v.iter().enumerate().min_by_key(|s| s.1.used).unwrap().0; v.remove(i); }
@@ -436,6 +457,9 @@ impl Gfx {
         let mut px = self.px.borrow_mut();
         for y in y0..y1 {
             let row = &mut px[(y * self.pw) as usize..((y + 1) * self.pw) as usize];
+            // A gradient going down is one colour all the way along.
+            let flat = Paint::Solid(if let Paint::Shade { down: true, .. } = paint { paint.at(x0, y) } else { 0 });
+            let paint = if let Paint::Shade { down: true, .. } = paint { &flat } else { &paint };
             let (mut a, mut b) = s.solid(y);
             if let Some(r) = round { let (p, q) = r.solid(y); (a, b) = (a.max(p), b.min(q)); }
             (a, b) = (a.max(x0), b.min(x1));
@@ -456,7 +480,7 @@ impl Gfx {
                 if p >= q { edge(row, a, b); } else { edge(row, a, p.clamp(a, b)); edge(row, q.clamp(a, b), b); }
                 continue;
             }
-            match &paint {
+            match paint {
                 Paint::Solid(p) if p >> 24 == 255 => row[a as usize..b as usize].fill(*p),
                 Paint::Solid(p) => for d in &mut row[a as usize..b as usize] { *d = over(*d, *p); },
                 Paint::Pixels { px, w, x: ox, y: oy, alpha: 255 } => {
@@ -572,6 +596,43 @@ impl Gfx {
         let p = i.cut(r((c.x - a.x) * fx, (c.y - a.y) * fy, c.w * fx, c.h * fy), w as f64, h as f64);
         let (x, y) = ((c.x * k).round() as i32, (c.y * k).round() as i32);
         self.fill(Shape { x0: x as f32, y0: y as f32, x1: (x + w) as f32, y1: (y + h) as f32, q: [0.0; 4] }, None, Paint::Pixels { px: &p.px, w, x, y, alpha: 255 });
+    }
+
+    /// The same for one that's moving or changing size: made afresh each
+    /// time, only the part that shows, quickly rather than carefully.
+    pub fn quick(&self, i: &Image, a: Rect, q: f64, alpha: f64) {
+        let (c, k) = (self.clip().meet(&a), self.scale);
+        if c.w <= 0.0 || c.h <= 0.0 || a.w < 1.0 || a.h < 1.0 { return; }
+        let (x, y) = ((c.x * k).floor() as i32, (c.y * k).floor() as i32);
+        let (w, h) = (((c.right() * k).ceil() as i32 - x).max(1), ((c.bottom() * k).ceil() as i32 - y).max(1));
+        let mut i = i;
+        while let Some(n) = i.near.as_deref().filter(|n| (a.w * k).max(1.0) <= n.w && a.h * k <= n.h) { i = n; }
+        let reel = i.reel.borrow();
+        let (px, iw, ih) = (reel.as_ref().and_then(|r| r.px.as_ref()).unwrap_or(&i.px), i.w, i.h);
+        let z = (iw / a.w).min(ih / a.h); // the picture's pixels for each of the window's
+        let (ox, oy) = ((iw - a.w * z) / 2.0, (ih - a.h * z) / 2.0);
+        let z1 = z / k;
+        let from = r(ox + x as f64 * z1 - a.x * z, oy + y as f64 * z1 - a.y * z, w as f64 * z1, h as f64 * z1);
+        let from = r(from.x.clamp(0.0, iw - 1.0), from.y.clamp(0.0, ih - 1.0), from.w, from.h);
+        let from = r(from.x, from.y, from.w.min(iw - from.x), from.h.min(ih - from.y));
+        let p = resized(px, iw as usize, ih as usize, from, (w as usize, h as usize), true);
+        self.fill(self.shape(a, [q; 4]), None, Paint::Pixels { px: &p, w, x, y, alpha: (alpha * 255.0).round() as u32 });
+    }
+    /// What's drawn so far, mixed with an earlier picture of the window: `k`
+    /// of the new one, below `top`. In `slid`, the earlier one has moved
+    /// that far to the right.
+    pub fn blend(&self, old: &[u32], k: f64, top: f64, slid: Option<(Rect, f64)>) {
+        let k = (k.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let dev = |v: f64| (v * self.scale).round().max(0.0) as usize;
+        let w = self.pw as usize;
+        let mix = |d: &mut u32, o: u32| if *d != o { *d = part(*d, k).wrapping_add(part(o, 255 - k)) | 0xff000000; };
+        let s = slid.map(|(a, by)| (dev(a.x).min(w), dev(a.right()).min(w), dev(a.y), dev(a.bottom()), dev(by)));
+        for (y, (row, o)) in self.px.borrow_mut().chunks_exact_mut(w.max(1)).zip(old.chunks_exact(w.max(1))).enumerate().skip(dev(top)) {
+            let (x0, x1, by) = s.filter(|s| y >= s.2 && y < s.3).map_or((w, w, 0), |s| (s.0, s.1, s.4));
+            for (d, o) in row[..x0].iter_mut().zip(o) { mix(d, *o); }
+            for x in (x0 + by).min(x1)..x1 { mix(&mut row[x], o[x - by]); }
+            for x in x1..w { mix(&mut row[x], o[x]); }
+        }
     }
 
     pub fn has_icon(&self, name: &str) -> bool { self.icons.contains_key(name) }
@@ -824,4 +885,31 @@ mod tests {
         let d = Image::decode(&i.png(), 40.0).unwrap();
         assert_eq!((d.w, d.h, d.full), (40.0, 40.0, (80, 80)));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn in_motion() {
+    // Quick and careful come out alike, where the picture's smooth.
+    let (w, h) = (900usize, 700usize);
+    let i = Image::new((0..w * h).map(|n| 0xff000000 | ((n % w * 255 / w) as u32) << 16 | (n / w * 255 / h) as u32).collect(), w, h);
+    let all = r(0.0, 0.0, w as f64, h as f64);
+    let (a, b) = (resized(&i.px, w, h, all, (500, 400), true), resized(&i.px, w, h, all, (500, 400), false));
+    assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| [16, 0].iter().all(|s| (a >> s & 255).abs_diff(b >> s & 255) < 3) && a >> 24 == 255));
+    let i = i.nimble();
+    let n = i.near.as_ref().unwrap();
+    assert!((n.w, n.h) == (450.0, 350.0) && n.near.is_none());
+    // Partly off the window, in every direction, at any size.
+    let mut g = Gfx::new();
+    g.begin(200, 150, 1.5);
+    for a in [r(-300.0, -200.0, 900.0, 700.0), r(10.3, 5.7, 40.1, 60.9), r(120.0, 90.0, 400.0, 100.0), r(500.0, 0.0, 5.0, 5.0), r(0.0, 0.0, 0.5, 0.5), r(-50.0, 20.0, 51.0, 9000.0)] { g.quick(&i, a, 6.0, 0.7); }
+    // Half of one and half of the other; and what was there, moved along.
+    let mut g = Gfx::new();
+    g.begin(100, 10, 1.0);
+    g.rect(r(0.0, 0.0, 100.0, 10.0), 0x000000ff);
+    let mut old = vec![0xffffffffu32; 1000];
+    for y in 0..10 { old[y * 100 + 60] = 0xff0000ff; }
+    g.blend(&old, 0.5, 5.0, Some((r(50.0, 0.0, 50.0, 10.0), 8.0)));
+    let at = |x: usize, y: usize| g.px.borrow()[y * 100 + x];
+    assert_eq!((at(10, 2), at(10, 7) & 255, at(55, 7), at(60, 7) & 0xff00ff, at(68, 7)), (0xff000000, 127, 0xff000000, 0x7f007f, 0xff00007f));
 }

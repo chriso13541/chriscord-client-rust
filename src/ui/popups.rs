@@ -12,7 +12,7 @@ impl Loading { fn running(&self) -> bool { matches!(self.state, Load::Place(_) |
 /// The picture being looked at: how far in, and where (its middle from the
 /// window's, in window pixels). `full` is it at its own size, once that's here.
 #[derive(Default)]
-pub struct View { pub zoom: f64, at: (f64, f64), full: Option<Image>, key: String, grab: Option<((f64, f64), (f64, f64))>, moved: bool, fit: f64, rect: Rect, who: Option<(String, i64, String)>, meta: Option<Att> }
+pub struct View { pub zoom: f64, at: (f64, f64), pub full: Option<Image>, key: String, grab: Option<((f64, f64), (f64, f64))>, moved: bool, fit: f64, pub rect: Rect, /** Where it was in the chat; where it's drawn now, and since when. */ pub from: Option<Rect>, pub now: Option<Rect>, pub stepped: Option<Instant>, who: Option<(String, i64, String)>, meta: Option<Att> }
 
 const WORDS: Box_ = Box_::S("custom");
 const UNTIL: [(&str, &str); 6] = [("", "Don’t clear"), ("30", "30 minutes"), ("60", "1 hour"), ("240", "4 hours"), ("today", "Today"), ("week", "This week")];
@@ -34,7 +34,18 @@ fn show_in_folder(p: &Path) -> Result<(), String> {
     { util::open_outside(&p.parent().unwrap_or(p).to_string_lossy()) }
 }
 
-impl View { pub fn key(&self) -> &str { if self.full.is_none() { &self.key } else { "" } } }
+
+
+/// Where pictures go in the viewer, and how big one's shown there at first.
+pub fn stage(a: Rect) -> Rect { r(a.x + 16.0, a.y + 64.0, a.w - 32.0, a.h - 80.0) }
+pub fn fit(stage: Rect, scale: f64, w: f64, h: f64) -> f64 { (stage.w / w).min(stage.h / h).min(if w.max(h) < 320.0 { 320.0 / w.max(h) } else { (1.0 / scale).max(1.0) }) }
+
+impl View {
+    /// Whose all of it hasn't come yet.
+    pub fn key(&self) -> &str { if self.full.is_none() { &self.key } else { "" } }
+    /// Being dragged: it stays with the mouse.
+    pub fn held(&self) -> bool { self.grab.is_some() && self.moved }
+}
 
 impl App {
     // ── Downloads ────────────────────────────────────────────────────────────
@@ -223,17 +234,20 @@ impl App {
 
     /// Opens a picture: what's here already at once, then all of it.
     pub fn view(&mut self, key: &str) {
-        self.x.view = View { zoom: 1.0, key: key.into(), ..Default::default() };
+        let from = if self.smooth() { self.picture_at(key, None) } else { None };
+        self.x.view = View { zoom: 1.0, key: key.into(), from, ..Default::default() };
+        // (An animation's all here already, and goes on from where it is.)
+        let whole = self.with_small(key, |_, i| i.is_some_and(|i| i.length().is_some()));
         if let Some(u) = key.strip_prefix("pfp:") {
             if !matches!(self.pics.get(u), Some(Pic::Got(_))) { return; }
             self.x.view.who = Some((u.into(), 0, "Profile picture".into()));
             self.send(Cmd::Blob { what: "view", note: key.into(), path: format!("/api/pfp/{}", util::pct(u)) });
-        } else if key.starts_with("web:") { if !matches!(self.x.icons.get(key), Some(Pic::Got(_))) { return; } self.send(Cmd::Web(key[4..].into())); }
+        } else if key.starts_with("web:") { if !matches!(self.x.icons.get(key), Some(Pic::Got(_))) { return; } if !whole { self.send(Cmd::Web(key[4..].into())); } }
         else if let Some((id, i)) = key.rsplit_once('#').and_then(|(id, i)| Some((id.to_string(), i.parse::<usize>().ok()?))) {
             let m = self.find_msg(&id).cloned();
             if let Some((m, f)) = m.and_then(|m| { let f = m.atts.get(i)?.clone(); Some((m, f)) }) {
                 self.x.view.who = Some((m.user, m.at, f.name.clone()));
-                self.send(Cmd::File { id: format!("view:{key}"), meta: f.clone() });
+                if !whole { self.send(Cmd::File { id: format!("view:{key}"), meta: f.clone() }); }
                 self.x.view.meta = Some(f);
             }
         }
@@ -242,7 +256,6 @@ impl App {
     }
     /// A message, wherever it's on screen: the channel, what was found, the pins.
     pub fn find_msg(&self, id: &str) -> Option<&Msg> { self.msg(id).or_else(|| self.x.res.all().iter().find(|m| m.id == id)) }
-    pub fn viewed(&mut self, key: &str, data: &[u8]) { if self.x.view.key == key { if let Some(i) = Image::decode(data, 6000.0) { self.x.view.full = Some(i); } } }
     pub fn view_zoom(&mut self, by: f64, about: (f64, f64)) {
         let v = &mut self.x.view;
         let z = (v.zoom * by).clamp(1.0, (8.0f64).max(8.0 / v.fit.max(0.01)));
@@ -269,23 +282,28 @@ impl App {
     }
     pub fn paint_view(&mut self, key: &str, a: Rect) {
         let mut v = std::mem::take(&mut self.x.view);
-        let small = if let Some(u) = key.strip_prefix("pfp:") { self.pics.remove(u) } else if key.starts_with("web:") { self.x.icons.remove(key) } else { self.files.remove(key).map(|f| f.0) };
-        let part = match &small { Some(Pic::Got(i)) => Some(i), _ => None };
-        if let Some(i) = v.full.as_ref().or(part) {
-            let stage = r(a.x + 16.0, a.y + 64.0, a.w - 32.0, a.h - 80.0);
+        self.with_small(key, |s, part| s.paint_viewer(key, a, &mut v, part));
+        self.x.view = v;
+    }
+    fn paint_viewer(&mut self, key: &str, a: Rect, v: &mut View, part: Option<&Image>) {
+        let full = v.full.take();
+        if let Some(i) = full.as_ref().or(part) {
+            let stage = stage(a);
             // Its own size, or as big as fits; the window's pixels, not the screen's.
             let (fw, fh) = (i.full.0.max(1) as f64, i.full.1.max(1) as f64);
-            let own = 1.0 / self.scale();
-            let fit = (stage.w / fw).min(stage.h / fh).min(if fw.max(fh) < 320.0 { 320.0 / fw.max(fh) } else { own.max(1.0) });
+            let fit = fit(stage, self.scale(), fw, fh);
             v.fit = fit;
             let (w, h) = (fw * fit * v.zoom, fh * fit * v.zoom);
             let (mx, my) = (((w - a.w) / 2.0).max(0.0) + if v.zoom > 1.0 { 40.0 } else { 0.0 }, ((h - a.h) / 2.0).max(0.0) + if v.zoom > 1.0 { 40.0 } else { 0.0 });
             v.at = (v.at.0.clamp(-mx, mx), v.at.1.clamp(-my, my));
             v.rect = r(stage.mid().0 - w / 2.0 + v.at.0, stage.mid().1 - h / 2.0 + v.at.1, w, h);
-            self.animate(&format!("view:{key}"), i, true);
-            self.g.image(i, v.rect, if v.zoom > 1.0 { 0.0 } else { 6.0 }, 1.0);
+            if full.is_some() { self.animate(&format!("view:{key}"), i, true); } else { self.animate(key, i, true); }
+            let (at, there) = self.view_step(v);
+            let q = if v.zoom > 1.0 { 0.0 } else { 6.0 };
+            if self.view_later(v) { } else if there { self.g.image(i, at, q, 1.0); } else { self.g.quick(i, at, q, 1.0); }
             self.hit(v.rect, Act::None, Cursor::Hand, "");
         } else { self.g.centre("Loading…", a, st(14.0, 400), muted()); }
+        v.full = full;
         if let Some((u, at, name)) = v.who.clone() {
             let d = self.display(&u);
             let sub = if at > 0 { format!("{}  ·  {name}", util::short_date(at)) } else { name };
@@ -293,14 +311,14 @@ impl App {
             let b = r(a.x + 16.0, a.y + 12.0, l1.w.max(l2.w) + 64.0, 46.0);
             self.g.round(b, 10.0, 0x141518d9);
             self.g.border(b, 10.0, 1.0, line());
-            if let (true, Some(Pic::Got(i))) = (key.starts_with("pfp:"), &small) { self.g.image(i, r(b.x + 6.0, b.y + 6.0, 34.0, 34.0), 17.0, 1.0); } else { self.avatar(&u, b.x + 6.0, b.y + 6.0, 34.0, 13.6, 1.0); }
+            if let (true, Some(i)) = (key.starts_with("pfp:"), part) { self.g.image(i, r(b.x + 6.0, b.y + 6.0, 34.0, 34.0), 17.0, 1.0); } else { self.avatar(&u, b.x + 6.0, b.y + 6.0, 34.0, 13.6, 1.0); }
             self.g.draw(&l1, b.x + 50.0, b.y + 6.0, strong());
             self.g.draw(&l2, b.x + 50.0, b.y + 25.0, muted());
             self.hit(b, Act::None, Cursor::Arrow, "");
         }
         let mut bs = vec![("close", Act::CloseDialog, "Close")];
         if v.meta.is_some() { bs.push(("download", Act::Do("view-save", String::new()), "Save")); }
-        if v.full.is_some() { bs.push(("content_copy", Act::Do("view-copy", String::new()), "Copy")); }
+        if v.full.is_some() || part.is_some_and(|i| i.length().is_some()) { bs.push(("content_copy", Act::Do("view-copy", String::new()), "Copy")); }
         if let Some(u) = key.strip_prefix("web:") { bs.push(("open_in_new", Act::Link(u.into()), "Open the link")); }
         bs.extend([("zoom_in", Act::Do("view-in", String::new()), "Zoom in"), ("zoom_out", Act::Do("view-out", String::new()), "Zoom out")]);
         let b = r(a.right() - 16.0 - bs.len() as f64 * 36.0 - 8.0, a.y + 12.0, bs.len() as f64 * 36.0 + 8.0, 42.0);
@@ -308,8 +326,6 @@ impl App {
         self.g.border(b, 10.0, 1.0, line());
         self.hit(b, Act::None, Cursor::Arrow, "");
         for (i, (ic, act, tip)) in bs.into_iter().enumerate() { self.tool(ic, r(b.right() - 40.0 - 36.0 * i as f64, b.y + 4.0, 34.0, 34.0), 22.0, ink(), act, tip); }
-        if let Some(p) = small { if let Some(u) = key.strip_prefix("pfp:") { self.pics.insert(u.into(), p); } else if key.starts_with("web:") { self.x.icons.insert(key.into(), p); } else { self.files.insert(key.into(), (p, Instant::now())); } }
-        self.x.view = v;
     }
 
     pub fn popup_do(&mut self, what: &str, arg: &str) -> bool {
@@ -340,7 +356,7 @@ impl App {
                 if !self.mods.shift { self.act(Act::CloseDialog); }
             },
             "view-save" => if let Some(m) = self.x.view.meta.clone() { self.download(m); },
-            "view-copy" => if let Some(i) = self.x.view.full.take() { self.win.copy_picture(&i); self.x.view.full = Some(i); self.toast("Image copied"); },
+            "view-copy" => if let Some(i) = self.x.view.full.take() { self.win.copy_picture(&i); self.x.view.full = Some(i); self.toast("Image copied"); } else if let Some(Dialog::Picture(k)) = &self.dialog { let k = k.clone(); self.with_small(&k, |s, i| if let Some(i) = i { s.win.copy_picture(i); }); self.toast("Image copied"); },
             "view-in" | "view-out" => { let v = self.x.view.rect; let a = r(0.0, TITLE, self.g.w, self.g.h - TITLE).mid(); let _ = v; self.view_zoom(if what == "view-in" { 1.5 } else { 1.0 / 1.5 }, a); }
             _ => return false,
         }

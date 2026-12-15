@@ -71,7 +71,7 @@ impl App {
     /// A server's picture (as it was when you were last there), or its initial.
     pub fn server_icon(&mut self, domain: &str, name: &str, a: Rect, q: f64, font: f64) {
         let file = icon_file(domain);
-        if self.picture(&format!("server:{}", crate::net::host_port(domain)), a, q, |_| Some(std::fs::read(&file).ok().and_then(|d| Image::decode(&d, 192.0)).map_or(Pic::Failed, Pic::Got))) { return; }
+        if self.picture(&format!("server:{}", crate::net::host_port(domain)), a, q, |_| Some(std::fs::read(&file).ok().and_then(|d| Image::still(&d, 192.0)).map_or(Pic::Failed, Pic::Got))) { return; }
         self.g.round(a, q, avatar_colour(name));
         let f: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
         self.g.centre(&f, a, st(font, 700), WHITE);
@@ -108,7 +108,7 @@ impl App {
         }
         let w = 420f64.min(a.w * 0.95);
         let (title, text, h) = match d {
-            Dialog::Add => ("Add a Server", "Enter the address its owner gave you, or paste an invite link.".to_string(), 288.0),
+            Dialog::Add => ("Add a Server", "Enter the address its owner gave you, or paste an invite link.".to_string(), 309.0),
             Dialog::Forget(i) => ("Remove server?", format!("{} is taken off your list. You stay a member, and can add it again.", self.servers.get(*i).map_or("It", |s| &s.name)), 170.0),
             _ => ("Delete message?", "It's deleted for everyone. This can't be undone.".to_string(), 152.0),
         };
@@ -124,7 +124,7 @@ impl App {
         let by = b.bottom() - 28.0 - 30.0;
         let (go, act, c, gw) = match d {
             Dialog::Add => {
-                let mut y = b.y + 96.0;
+                let mut y = b.y + 62.0 + l.h + 13.0;
                 y += self.problem(x, y, w);
                 self.label("SERVER ADDRESS", x, y);
                 self.input_box(Box_::Addr, r(x, y + 19.0, w, 37.0), "chat.example.com, or an invite link");

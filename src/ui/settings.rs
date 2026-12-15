@@ -117,7 +117,7 @@ impl App {
         s.tint = parse(&m.s("tint"));
         s.old_banner = std::fs::read(prefs::account_dir(&self.slug).join("banner.png")).ok().and_then(|d| Image::decode(&d, 1020.0));
         let me = self.me.clone();
-        if !matches!(self.pics.get(&me), Some(Pic::Got(_))) { if let Some(i) = std::fs::read(prefs::account_dir(&self.slug).join("pfp.png")).ok().and_then(|d| Image::decode(&d, 160.0)) { self.pics.insert(me, Pic::Got(i)); } }
+        if !matches!(self.pics.get(&me), Some(Pic::Got(_))) { if let Ok(d) = std::fs::read(prefs::account_dir(&self.slug).join("pfp.png")) { self.own_face(d); } }
         self.set = Some(s);
         self.focus(None);
         let post = self.post.clone();
@@ -285,7 +285,7 @@ impl App {
         match &crop {
             Some(c) if !c.banner => self.cropper(p, c),
             _ => {
-                self.avatar(&me, p.x, p.y, 80.0, 28.8, 1.0);
+                self.face(&me, r(p.x, p.y, 80.0, 80.0), 28.8, 1.0, true);
                 self.grey(p.x + 96.0, p.y + 23.0, "Choose Image", "", act("pick-pfp", ""), true);
                 p.y += 88.0;
                 self.say(p, "Drag the image to reposition it, and use the slider to zoom.");
@@ -674,7 +674,7 @@ impl App {
         self.choice(r(p.x + 15.0, p.y + 36.0, w - 30.0, 36.0), match ring.as_str() { "instant" => "On / off", "grow" => "Grow", _ => "Fade" }, "ring", true);
         self.g.text("The green ring around someone in a call while they're talking: On / off shows and hides it at once, Fade fades it in and out, Grow gets bigger the louder they are. Used once this client has calls.", p.x + 15.0, p.y + 82.0, st(12.8, 400).wrap(w - 30.0, 19.2), muted());
         p.y += 158.0;
-        self.boxed_tick(p, &[("Elastic scrolling", self.client.b("elasticScroll"), "c-elastic", "A small bounce when you scroll past the top or bottom of the chat.".into())]);
+        self.boxed_tick(p, &[("Animations", self.smooth(), "c-motion", "Things fade, slide and grow as they open and close, and pictures fly to their place. This doesn’t need a graphics card; turn it off if you’d rather everything happened at once. GIFs play either way.".into()), ("Elastic scrolling", self.client.b("elasticScroll"), "c-elastic", "A small bounce when you scroll past the top or bottom of the chat.".into())]);
         let side = p.w > 860.0;
         let (top, full) = (p.y, p.w);
         if side { p.w -= 520.0; }
@@ -756,7 +756,7 @@ impl App {
         let key = format!("{}/{}", look.s("image").len(), look.i("blur"));
         let img = look.s("image");
         if img.is_empty() { self.s().look_pic = None; }
-        else if self.s().look_pic.as_ref().is_none_or(|p| p.0 != key) { let i = data_url(&img).and_then(|d| Image::decode(&d, 960.0)).map(|i| if look.i("blur") > 0 { i.soften(look.i("blur") as f64 * 0.3 * 0.7) } else { i }); self.s().look_pic = i.map(|i| (key, i)); }
+        else if self.s().look_pic.as_ref().is_none_or(|p| p.0 != key) { let i = data_url(&img).and_then(|d| Image::still(&d, 960.0)).map(|i| if look.i("blur") > 0 { i.soften(look.i("blur") as f64 * 0.3 * 0.7) } else { i }); self.s().look_pic = i.map(|i| (key, i)); }
         let pic = self.set.as_ref().unwrap().look_pic.is_some();
         if let Some((_, i)) = &self.set.as_ref().unwrap().look_pic { self.g.image(i, b, 0.0, 1.0); self.g.rect(b, (look.i("dim") * 255 / 100) as u32); }
         let see = |x: Col, k: f64| if pic { fade(x, k) } else { x };
@@ -1148,7 +1148,7 @@ impl App {
             "pfp" | "banner" | "look" => {
                 let d = match std::fs::metadata(&p).map(|m| m.len()) { Ok(n) if n < 64 << 20 => std::fs::read(&p).unwrap_or_default(), _ => vec![] };
                 if then == "look" {
-                    let Some(i) = Image::decode(&d, 1920.0) else { return self.toast("That file isn’t a readable image") };
+                    let Some(i) = Image::still(&d, 1920.0) else { return self.toast("That file isn’t a readable image") };
                     let k = (1080.0 / i.h).min(1.0);
                     let j = if k < 1.0 { i.cut(r(0.0, 0.0, i.w, i.h), i.w * k, i.h * k) } else { i }.jpeg(85);
                     let s = self.s(); s.look_pic = None; s.look.set("image", format!("data:image/jpeg;base64,{}", crate::util::b64(&j)));
@@ -1226,7 +1226,7 @@ impl App {
                     Ok(d) => {
                         let at = crate::util::now();
                         let x = crate::util::write_atomic(&prefs::account_dir(&self.slug).join("pfp.png"), &d).and_then(|_| crate::account::change_meta(&self.slug, |m| { m.set("pfp_updated_at", at); }));
-                        if x.is_ok() { if let Some(i) = Image::decode(&d, 160.0) { let me = self.me.clone(); self.pics.insert(me, Pic::Got(i)); self.pics.remove(&self.slug); } if self.screen == Screen::Chat && !self.offline { self.send(Cmd::Say(jobj! { "type": "pfp_info", "pfp_updated_at": at })); } }
+                        if x.is_ok() { self.own_face(d.clone()); self.pics.remove(&self.slug); if self.screen == Screen::Chat && !self.offline { self.send(Cmd::Say(jobj! { "type": "pfp_info", "pfp_updated_at": at })); } }
                         self.kept(x);
                     }
                 }
@@ -1281,6 +1281,7 @@ impl App {
             "bot-revoke" => { let n = self.s().bots.iter().find(|b| b.get("cert").s("bot_key") == arg).map(|b| b.get("cert").s("name")).unwrap_or_default(); self.ask(Ask { what, arg: arg.into(), title: format!("Revoke {n}?"), text: "Its token stops working for good. Every server you’ve saved is told; the ones that have it drop it straight away and won’t take it back. To run it again you’d make a new bot.".into(), go: "Revoke", danger: true, ..Default::default() }, &[]); }
             // Appearance
             "c-override" | "c-spell" | "c-previews" | "c-elastic" | "c-convert" => { let k = match what { "c-override" => "appearanceOverride", "c-spell" => "spellcheck", "c-previews" => "linkPreviews", "c-elastic" => "elasticScroll", _ => "videoConvert" }; let on = !self.client.b(k); self.client.set(k, on); self.save_client(); self.dress(); self.typed_in(Box_::Compose); }
+            "c-motion" => { let on = !self.smooth(); self.prefs.set("animations", on); self.save_prefs(); }
             "c-low" | "c-gpu" => { let k = if what == "c-low" { "lowPriority" } else { "gpu" }; let p = self.client.at("performance"); let on = !p.b(k); p.set(k, on); self.save_client(); }
             "cpu" => { self.client.at("performance").set("cpu", arg.parse::<i64>().unwrap_or(100)); self.save_client(); }
             "gpu-again" => { self.s().nvenc = None; let post = self.post.clone(); std::thread::spawn(move || post(Note::Encoder(video::has_ffmpeg(), video::nvenc(true)))); }

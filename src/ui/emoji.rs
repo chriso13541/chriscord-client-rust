@@ -99,9 +99,9 @@ impl App {
 
     /// A server emoji's picture in a square; asks for it the first time.
     pub fn emoji_picture(&mut self, id: &str, at: Rect) {
-        match self.emoji_pics.get(id) {
-            Some(Pic::Got(i)) => { let k = (at.w / i.w).min(at.h / i.h); let (w, h) = (i.w * k, i.h * k); self.g.image(i, r(at.mid().0 - w / 2.0, at.mid().1 - h / 2.0, w, h), 0.0, 1.0) }
-            Some(_) => {}
+        match self.emoji_pics.remove(id) {
+            Some(Pic::Got(i)) => { let hot = self.hot(at); self.animate(&format!("emoji:{id}"), &i, hot); let k = (at.w / i.w).min(at.h / i.h); let (w, h) = (i.w * k, i.h * k); self.g.image(&i, r(at.mid().0 - w / 2.0, at.mid().1 - h / 2.0, w, h), 0.0, 1.0); self.emoji_pics.insert(id.into(), Pic::Got(i)); }
+            Some(p) => { self.emoji_pics.insert(id.into(), p); }
             None => { self.emoji_pics.insert(id.into(), Pic::Asked); self.send(Cmd::EmojiPicture(id.into())); }
         }
     }

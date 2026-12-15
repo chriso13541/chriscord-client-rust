@@ -129,7 +129,7 @@ fn read(url: &str, at: &str, page: &str, title: &str, until: Instant) -> Json {
 
 /// A page's picture, small, as a JPEG data: address.
 fn thumbnail(d: &[u8]) -> Option<String> {
-    let i = Image::decode(d, 480.0)?;
+    let i = Image::still(d, 480.0)?;
     if i.full.0 < 40 || i.full.1 < 40 { return None; } // a tracking dot, or an icon
     [80, 60, 40].into_iter().map(|q| i.jpeg(q)).find(|j| j.len() <= 60 << 10).map(|j| format!("data:image/jpeg;base64,{}", util::b64(&j)))
 }

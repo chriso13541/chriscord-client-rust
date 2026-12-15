@@ -112,7 +112,7 @@ def open_file(key, size, blob):
 ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=7071); ap.add_argument("--dir", default="/tmp/chriscord-dev")
 ap.add_argument("--max-mb", type=int, default=20); ap.add_argument("--fail", type=int, default=0, help="refuse this many uploads first"); ap.add_argument("--slow", action="store_true", help="uploads crawl")
 ap.add_argument("--quiet-members", action="store_true", help="alice doesn't answer messages")
-ap.add_argument("--theme", action="store_true", help="the server has its own look, with a picture"); ap.add_argument("--member", action="store_true", help="newcomers get only the usual permissions"); ap.add_argument("--cloud", type=int, default=0, help="a pretend chriscord.app on this port, over plain http"); args = ap.parse_args()
+ap.add_argument("--theme", action="store_true", help="the server has its own look, with a picture"); ap.add_argument("--member", action="store_true", help="newcomers get only the usual permissions"); ap.add_argument("--cloud", type=int, default=0, help="a pretend chriscord.app on this port, over plain http"); ap.add_argument("--pictures", default="", help="a folder of pictures (GIFs, say) for bob to post; one called pfp.* is his own, banner.* his banner, emoji.* and sticker.* the server's"); args = ap.parse_args()
 os.makedirs(args.dir, exist_ok=True); LIMIT = args.max_mb << 20; EMOJI = {"11111111-2222-4333-8444-555555555555": "ferris", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee": "gopher"}; uploaded = {}; HIDDEN = set()
 BOTMSG = lambda kind, *f: f"chriscord-bot-v1/{kind}".encode() + b"".join(b"\0" + x.encode() for x in f)
 L = threading.RLock()
@@ -183,6 +183,12 @@ def demo():
     say(bob, "A spoiler, and a sticker after it:", .8, files_=[{"u": "/api/files/big.e2ee", "n": "ending.png", "m": "image/png", "z": len(p), "k": b64(key), "w": 1600, "h": 900, "s": True}])
     say(bob, f"<s:Wave:{STICKERS[0][0]}>", .7)
     say(alice, "Worth a read: https://example.com/post", .6, link={"u": "https://example.com/post", "t": "Why old laptops are still good", "d": "A keyboard that lasts, a screen you can fix, and a chat client that doesn't need a graphics card.", "s": "Example Blog"})
+    for f in sorted(os.listdir(args.pictures)) if args.pictures else []:
+        d = open(os.path.join(args.pictures, f), "rb").read(); n, ext = f.rsplit(".", 1)
+        if n == "pfp": pics["bob"] = d; pfps["bob"] = int(time.time())
+        elif n in ("emoji", "sticker"): pics["/" + n] = d
+        elif n == "banner": banners["bob"] = d; profiles["bob"]["at"] = 1700000000
+        else: key, blob = seal_file(d); files[n + ".e2ee"] = blob; w, h = map(int, n.split("_")[1].split("x")); say(bob, f, .55, files_=[{"u": f"/api/files/{n}.e2ee", "n": f, "m": "image/" + ext, "z": len(d), "k": b64(key), "w": w, "h": h}])
     say(alice, f"@chris have a look at https://localhost:{args.port}/channels/b1/{msgs['b1'][5]['id']} when you can", .5)
 def make_png(w=320, h=180):
     import zlib
@@ -328,7 +334,7 @@ class H(BaseHTTPRequestHandler):
             if p[1] == "emojis" and M == "PATCH": print(f"emoji {p[2][:8]} {body}", flush=True); HIDDEN.discard(p[2]); EMOJI[p[2]] = body["name"]; body["hidden"] and HIDDEN.add(p[2]); broadcast({"type": "emojis_updated"}); return self.out({})
             if p[1] == "emojis" and M == "DELETE": EMOJI.pop(p[2], None); broadcast({"type": "emojis_updated"}); return self.out({})
             if p == ["api", "emojis"]: return self.out([{"id": i, "name": n, "animated": False, "hidden": i in HIDDEN, "created_by": "alice"} for i, n in EMOJI.items()])
-            if p[1] == "emojis": return self.out(0, raw=make_png(64, 64) if p[2].startswith("1") else make_png(96, 48), ct="image/png")
+            if p[1] == "emojis": return self.out(0, raw=pics.get("/emoji") or make_png(64, 64) if p[2].startswith("1") else make_png(96, 48), ct="image/png")
             if p == ["api", "pfps"]: return self.out({"users": [{"username": a, "key": k, "pfp": pfps.get(a, 0), "banner": 0} for a, k in users.items()], "imported": []})
             if p[1] == "pfp": return self.out(0, raw=pics.get(p[2]) or make_png(), ct="image/png")
             if p[1] == "banner": return self.out(0, raw=banners[p[2]], ct="image/png") if p[2] in banners else self.out({"error": "No banner"}, 404)
@@ -377,7 +383,7 @@ class H(BaseHTTPRequestHandler):
                 if g("count"): r["total"] = len(every)
                 return self.out(r)
             if p == ["api", "stickers"]: return self.out([{"id": i, "name": n, "animated": False, "hidden": False, "created_by": "alice"} for i, n in STICKERS])
-            if p[1] == "stickers": return self.out(0, raw=make_png(320, 320 if p[2][0] == "3" else 200), ct="image/png")
+            if p[1] == "stickers": return self.out(0, raw=pics.get("/sticker") or make_png(320, 320 if p[2][0] == "3" else 200), ct="image/png")
             if p == ["api", "plugins"]: return self.out({"plugins": PLUGINS})
             if p == ["api", "server", "icon"]: return self.out(0, raw=make_png(128, 128), ct="image/png")
             if p[1] == "boards" and p[3] == "pins": return self.out([m for m in reversed(msgs[p[2]]) if m["pinned"]])

@@ -34,7 +34,7 @@ impl App {
             let (post, src) = (self.post.clone(), src.clone());
             std::thread::spawn(move || {
                 let data = match &src { Source::Bytes(b) => Some(b.to_vec()), Source::File(p) => std::fs::metadata(p).ok().filter(|m| m.is_file() && m.len() < 64 << 20).and_then(|_| std::fs::read(p).ok()) };
-                post(Note::Preview(id, data.and_then(|d| Image::decode(&d, 480.0))));
+                post(Note::Preview(id, data.and_then(|d| Image::still(&d, 480.0))));
             });
         }
         let f = File { id, name, src, pic: None, shape: (0, 0), state: Up::Queued, spoiler: false, stop: Arc::default() };

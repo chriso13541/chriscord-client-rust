@@ -39,7 +39,7 @@ impl App {
         let (id, d) = (p.s("id"), p.s("icon"));
         if !d.is_empty() {
             let key = format!("plugin:{id}:{}", d.len());
-            if !self.x.icons.contains_key(&key) { let i = super::settings::data_url(&d).and_then(|d| Image::decode(&d, 96.0)); self.x.icons.insert(key.clone(), i.map_or(Pic::Failed, Pic::Got)); }
+            if !self.x.icons.contains_key(&key) { let i = super::settings::data_url(&d).and_then(|d| Image::still(&d, 96.0)); self.x.icons.insert(key.clone(), i.map_or(Pic::Failed, Pic::Got)); }
             if let Some(Pic::Got(i)) = self.x.icons.get(&key) { return self.g.image(i, a, a.w / 2.0, 1.0); }
         }
         let n = if p.s("username").is_empty() { title(p) } else { p.s("username") };

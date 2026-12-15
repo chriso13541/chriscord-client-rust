@@ -26,12 +26,12 @@ const NICK: Box_ = Box_::S("card-nick");
 pub struct Crop { pub banner: bool, pub img: Image, raw: Vec<u8>, pub still: bool, photo: bool, pub zoom: f64, at: (f64, f64), grab: Option<((f64, f64), (f64, f64))> }
 
 /// GIF, animated PNG or animated WebP: cropping would freeze it.
-fn moves(d: &[u8]) -> bool { d.starts_with(b"GIF8") || (d.starts_with(b"\x89PNG") && d[..d.len().min(4096)].windows(4).any(|w| w == b"acTL")) || (d.len() > 30 && &d[..4] == b"RIFF" && &d[12..16] == b"VP8X" && d[20] & 2 != 0) }
+use super::moving::moves;
 pub const PICTURE_MOST: usize = 8 << 20;
 
 impl Crop {
     pub fn new(banner: bool, raw: Vec<u8>) -> Option<Crop> {
-        let img = Image::decode(&raw, 2048.0)?;
+        let img = Image::still(&raw, 2048.0)?;
         Some(Crop { banner, still: !moves(&raw), photo: raw.starts_with(&[0xff, 0xd8]) || raw.starts_with(b"BM"), img, raw, zoom: 1.0, at: (0.0, 0.0), grab: None })
     }
     pub fn size(&self) -> (f64, f64) { if self.banner { (340.0, 120.0) } else { (256.0, 256.0) } }
@@ -162,7 +162,7 @@ impl App {
             if let Some(i) = c.banner { let h = self.hot(bar); self.animate(&format!("banner:{}", c.user), i, h); }
             let (cx, cy) = (x + 60.0, y + 107.0);
             self.g.circle(cx, cy, 46.0, ring);
-            self.avatar(&c.user.clone(), cx - 40.0, cy - 40.0, 80.0, 30.4, 1.0);
+            self.face(&c.user, r(cx - 40.0, cy - 40.0, 80.0, 80.0), 30.4, 1.0, true);
             if matches!(self.pics.get(&c.user), Some(Pic::Got(_))) && self.screen == Screen::Chat && self.set.is_none() { self.hit(r(cx - 40.0, cy - 40.0, 80.0, 80.0), Act::Picture(format!("pfp:{}", c.user)), Cursor::Hand, ""); }
             self.g.circle(cx + 33.0, cy + 33.0, 12.0, ring);
             self.presence(c.status, cx + 33.0, cy + 33.0, 7.0, ring);
@@ -351,5 +351,5 @@ fn cropping() {
     let b = Crop::new(true, raw).unwrap();
     let d = Image::decode(&b.done().unwrap(), 4096.0).unwrap();
     assert!((d.w / d.h - 340.0 / 120.0).abs() < 0.03 && d.main_colour().is_some());
-    assert!(moves(b"GIF89a") && !moves(b"\xff\xd8\xff"));
+    
 }

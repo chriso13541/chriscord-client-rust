@@ -174,7 +174,7 @@ impl App {
         let on = s.slug == self.picked;
         self.g.round(b, 8.0, if on { bg2() } else { bg0() });
         self.g.border(b, 8.0, 1.0, if on { accent() } else if self.hot(b) { accent_dim() } else { line() });
-        if !self.pics.contains_key(&s.slug) { let p = s.pfp.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Image::decode(&d, 160.0)); self.pics.insert(s.slug.clone(), p.map_or(Pic::Failed, Pic::Got)); }
+        if !self.pics.contains_key(&s.slug) { let p = s.pfp.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Image::still(&d, 160.0)); self.pics.insert(s.slug.clone(), p.map_or(Pic::Failed, Pic::Got)); }
         let av = r(b.x + 11.0, b.y + 9.0, 34.0, 34.0);
         if let Some(Pic::Got(i)) = self.pics.get(&s.slug) { self.g.image(i, av, 17.0, 1.0); } else { self.avatar(&s.username, av.x, av.y, 34.0, 16.0, 1.0); }
         self.g.textc(&s.username, b.x + 55.0, b.mid().1, st(16.0, 600).max(b.w - 100.0), strong());

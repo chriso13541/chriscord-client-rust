@@ -109,7 +109,7 @@ impl App {
         let input = self.composer(col);
         self.messages(r(col.x, col.y, col.w, col.h - input));
         if self.dropping && !self.board.is_empty() { self.paint_drop(col.grow(-2.0)); }
-        if mw > 0.0 { let b = r(main.right() - mw, main.y + 48.0, mw, main.h - 48.0); if found { self.results_panel(b) } else { self.member_list(b) } }
+        if mw > 0.0 { let b = self.slide(r(main.right() - mw, main.y + 48.0, mw, main.h - 48.0)); if found { self.results_panel(b) } else { self.member_list(b) } }
         self.paint_suggest(self.x.box_rect);
         self.paint_offers(main);
     }
@@ -451,7 +451,7 @@ impl App {
             cy += 2.0;
         } else {
             if on {
-                self.avatar(&m.user, x + 8.0, cy + 2.0, 36.0, 13.6, 1.0);
+                let f = r(x + 8.0, cy + 2.0, 36.0, 36.0); let hot = self.hot(f); self.face(&m.user, f, 13.6, 1.0, hot);
                 let mut tx = bx;
                 if m.pinned { self.g.icon("keep", tx, cy + 1.0, 15.0, muted()); tx += 19.0; }
                 let name = self.display(&m.user);
@@ -584,7 +584,7 @@ impl App {
         if !self.files.contains_key(key) { if self.g.clip().w <= 0.0 { return; } self.files.insert(key.into(), (Pic::Asked, Instant::now())); self.send(Cmd::File { id: key.into(), meta: f.clone() }); }
         let (p, _) = self.files.remove(key).unwrap();
         match &p {
-            Pic::Got(i) => { let hot = self.hot(a); self.animate(key, i, hot); self.g.image(i, a, q, 1.0); self.hit(a, Act::Picture(key.into()), Cursor::Hand, ""); }
+            Pic::Got(i) => { let hot = self.hot(a) || self.viewing(key); self.animate(key, i, hot); if !self.away(key) { self.g.image(i, a, q, 1.0); } self.hit(a, Act::Picture(key.into()), Cursor::Hand, ""); }
             p => { self.g.round(a, q, bg2()); self.g.centre(if matches!(p, Pic::Failed) { "Couldn’t load it" } else { "Loading…" }, a, st(12.5, 400), muted()); }
         }
         self.files.insert(key.into(), (p, Instant::now()));
@@ -629,7 +629,7 @@ impl App {
                 Some(Pic::Got(i)) => {
                     let k = (520f64.min(w) / i.full.0 as f64).min(350.0 / i.full.1 as f64).min(1.0);
                     let a = r(x, y + 8.0, i.full.0 as f64 * k, i.full.1 as f64 * k);
-                    if on { if let Some(Pic::Got(i)) = self.x.icons.remove(&key) { let hot = self.hot(a); self.animate(&key, &i, hot); self.g.image(&i, a, 8.0, 1.0); self.hit(a, Act::Picture(key.clone()), Cursor::Hand, ""); self.x.icons.insert(key, Pic::Got(i)); } }
+                    if on { if let Some(Pic::Got(i)) = self.x.icons.remove(&key) { let hot = self.hot(a) || self.viewing(&key); self.animate(&key, &i, hot); if !self.away(&key) { self.g.image(&i, a, 8.0, 1.0); } self.hit(a, Act::Picture(key.clone()), Cursor::Hand, ""); self.x.icons.insert(key, Pic::Got(i)); } }
                     a.h + 8.0
                 }
                 _ => { if on { let a = r(x, y + 8.0, 320.0, 200.0); self.g.round(a, 8.0, bg2()); self.g.centre("Loading…", a, st(12.5, 400), muted()); if !self.x.icons.contains_key(&key) { self.x.icons.insert(key, Pic::Asked); self.send(Cmd::Web(url)); } } 208.0 }
@@ -715,7 +715,7 @@ impl App {
                     let hot = self.hot(row);
                     if hot { self.g.round(row, 4.0, bg3()); }
                     self.hit(row, Act::Member(x.user.clone()), Cursor::Hand, "");
-                    self.avatar(&x.user, row.x + 6.0, row.y + 5.0, 24.0, 11.2, if on { 1.0 } else { 0.5 });
+                    let hot = self.hot(row); self.face(&x.user, r(row.x + 6.0, row.y + 5.0, 24.0, 24.0), 11.2, if on { 1.0 } else { 0.5 }, hot);
                     let n = if x.nick.is_empty() { &x.user } else { &x.nick };
                     let c = fade(ink(), if on { 1.0 } else { 0.6 });
                     let cy = if x.line.is_empty() || !on { row.mid().1 } else { self.g.textc(&x.line, row.x + 38.0, row.y + 25.5, st(11.52, 400).max(row.w - 64.0), muted()); row.y + 11.5 };
