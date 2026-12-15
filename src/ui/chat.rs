@@ -8,7 +8,7 @@ use std::rc::Rc;
 /// picking out words (`id` is the message it's from, or "").
 pub struct Links { pub id: String, pub at: Rect, pub l: Rc<Layout>, pub text: String, pub spots: extra::Spots }
 
-const RAIL: f64 = 56.0;
+pub const RAIL: f64 = 56.0;
 const SIDE: f64 = 330.0;
 const MEMBERS: f64 = 200.0;
 const BODY: f64 = 21.6; // a line of message text
@@ -157,14 +157,10 @@ impl App {
         let pane = self.pane();
         self.g.rect(a, pane);
         self.g.rect(r(a.right() - 1.0, a.y, 1.0, a.h), line());
-        self.g.rect(r(a.x, a.y + 48.0, a.w - 1.0, 1.0), line());
-        let name = self.name.clone();
-        self.g.textc(&name, a.x + 16.0, a.y + 25.0, st(16.8, 800).max(a.w - 70.0), strong());
-        self.tool("close", r(a.right() - 43.0, a.y + 14.0, 26.0, 22.0), 18.0, muted(), Act::ServerList, "Server list");
-
+        let top = self.sidebar_top(a);
         let dock = r(a.x + 8.0, a.bottom() - 65.0, a.w - 17.0, 57.0);
-        self.g.push(r(a.x, a.y + 49.0, a.w - 1.0, dock.y - a.y - 57.0));
-        let mut y = a.y + 57.0;
+        self.g.push(r(a.x, a.y + top + 1.0, a.w - 1.0, dock.y - a.y - top - 9.0));
+        let mut y = a.y + top + 9.0;
         let rooms = std::mem::take(&mut self.rooms);
         for (i, room) in rooms.iter().enumerate() {
             if i > 0 { y += 16.0; }
@@ -234,7 +230,7 @@ impl App {
         let name = self.board_name();
         let cy = a.y + 24.0;
         if a.w < 420.0 { let w = self.g.textc("# ", a.x + 16.0, cy, st(16.0, 400), muted()); self.g.textc(&name, a.x + 16.0 + w, cy, st(16.0, 700).max(a.w - 40.0), strong()); return; }
-        // From the right: search, members, downloads, pins, the bell, plugins.
+        // From the right: search, members, plugins, downloads, pins, the bell.
         let mut x = self.search_box(a.right() - 16.0, cy, a.w - 130.0) - 8.0;
         let room = |x: f64| x - a.x > 190.0;
         if room(x) {
@@ -247,10 +243,10 @@ impl App {
             self.hit(b, Act::Members, Cursor::Hand, "");
             x = b.x - 40.0;
         }
+        if room(x - 40.0) { let l = self.plugin_bar(x + 32.0, cy); if l < x + 32.0 { x = l - 36.0; } }
         if room(x) { self.downloads_button(r(x, a.y + 9.5, 32.0, 28.0)); x -= 36.0; }
         if room(x) { let on = self.x.res.mode == results::Mode::Pins; self.tool("keep", r(x, a.y + 9.5, 32.0, 28.0), 20.0, if on { accent() } else { muted() }, Act::Do("pins", String::new()), "Pinned messages"); x -= 36.0; }
         if room(x) { let off = self.hushed(); self.tool(if off { "notifications_off" } else { "notifications" }, r(x, a.y + 9.5, 32.0, 28.0), 20.0, if off { RED } else { muted() }, Act::Do("hush-mentions", String::new()), if off { "@mention sounds are muted on this server — click to unmute" } else { "Mute @mention sounds on this server" }); x -= 4.0; }
-        if room(x - 40.0) { x = self.plugin_bar(x, cy); }
         let w = self.g.textc("# ", a.x + 16.0, cy, st(16.0, 400), muted());
         self.g.textc(&name, a.x + 16.0 + w, cy, st(16.0, 700).max((x - a.x - 24.0 - w).max(20.0)), strong());
     }

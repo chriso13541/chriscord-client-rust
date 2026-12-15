@@ -1,0 +1,134 @@
+//! The server's own look: its banner over the channels, and the card behind
+//! the ⓘ by its name (index.html's sidebar-header and server-info-pop).
+
+use super::*;
+use super::gfx::Image;
+
+pub const BANNER: f64 = 140.0;
+const REPO: &str = "https://github.com/chriso13541/chriscord-server";
+
+impl App {
+    /// /api/info has come: fetches the banner if it's one we haven't got.
+    pub fn got_banner_time(&mut self, i: &Json) {
+        let at = i.i("banner_updated_at");
+        let host = crate::net::host_port(&self.domain);
+        if at == 0 { self.x.banners.remove(&host); }
+        else if self.x.banners.get(&host).is_none_or(|b| b.0 != at) { self.send(Cmd::Blob { what: "server-banner", note: format!("{at} {host}"), path: "/api/server/banner".into() }); }
+    }
+    pub fn got_banner(&mut self, note: &str, i: Option<Image>) {
+        let Some((at, host)) = note.split_once(' ') else { return };
+        if let Some(i) = i { self.x.banners.insert(host.into(), (at.parse().unwrap_or(0), i)); }
+    }
+    fn with_banner(&mut self, f: impl FnOnce(&mut App, Option<&Image>)) {
+        let host = crate::net::host_port(&self.domain);
+        let b = self.x.banners.remove(&host);
+        f(self, b.as_ref().map(|b| &b.1));
+        if let Some(b) = b { self.x.banners.insert(host, b); }
+    }
+
+    /// The server's name over its channels, on its banner if it has one.
+    /// Gives how tall that is.
+    pub fn sidebar_top(&mut self, a: Rect) -> f64 {
+        let has = self.x.banners.contains_key(&crate::net::host_port(&self.domain));
+        let h = self.size("banner", if has { BANNER } else { 48.0 }, 200.0).round();
+        let top = r(a.x, a.y, a.w - 1.0, h);
+        if has {
+            self.with_banner(|s, i| if let Some(i) = i {
+                let hot = s.hot(top);
+                s.animate("server-banner", i, hot);
+                s.g.push(top);
+                // (As tall as it'll be: it's uncovered, not stretched.)
+                s.g.image(i, r(top.x, top.y, top.w, BANNER), 0.0, 1.0);
+                s.g.shade(r(top.x, top.y, top.w, BANNER * 0.55), 0.0, 0x0000008c, 0x00000000, true);
+                s.g.pop();
+            });
+        } else { self.g.rect(r(a.x, a.y + h, a.w - 1.0, 1.0), line()); }
+        let cy = a.y + 25.0;
+        let l = self.g.layout(&self.name, st(16.8, 800).max(a.w - 98.0), &[]);
+        if has { for d in [2.0, 1.0] { self.g.draw(&l, a.x + 16.0, cy - l.h / 2.0 + d, 0x00000080); } }
+        self.g.draw(&l, a.x + 16.0, cy - l.h / 2.0, if has { WHITE } else { strong() });
+        let open = matches!(self.dialog, Some(Dialog::Server));
+        for (ic, b, size, act, tip) in [("info", r(a.x + 22.0 + l.w, cy - 11.0, 22.0, 22.0), 18.0, Act::Do("server-card", String::new()), "About this server"), ("close", r(a.right() - 43.0, cy - 11.0, 26.0, 22.0), 18.0, Act::ServerList, "Server list")] {
+            if has { let c = if self.hot(b) || open && ic == "info" { 0x00000099 } else { 0x00000059 }; self.g.round(b, if ic == "info" { 11.0 } else { 4.0 }, c); self.g.icon(ic, b.mid().0 - size / 2.0, b.mid().1 - size / 2.0, size, WHITE); self.hit(b, act, Cursor::Hand, tip); }
+            else { self.tool(ic, b, size, if open && ic == "info" { strong() } else { muted() }, act, tip); }
+        }
+        h
+    }
+
+    pub fn paint_server(&mut self, a: Rect) {
+        self.hit(a, Act::CloseDialog, Cursor::Arrow, "");
+        let all = self.measured(|s| s.server_card(0.0, 0.0, true));
+        let top = if self.x.banners.contains_key(&crate::net::host_port(&self.domain)) { BANNER } else { 48.0 };
+        let b = r(a.x + chat::RAIL + 8.0, a.y + top + 6.0, 300.0, all.min(a.h * 0.7));
+        self.x.card_scroll = self.x.card_scroll.clamp(0.0, all - b.h);
+        self.shadow(b, 10.0);
+        self.hit(b, Act::None, Cursor::Arrow, "");
+        self.g.round(b, 10.0, bg2());
+        self.g.push_round(b, 10.0);
+        self.server_card(b.x, b.y - self.x.card_scroll, true);
+        self.g.pop();
+        self.g.border(b, 10.0, 1.0, line());
+        if all > b.h { let k = (b.h * b.h / all).max(30.0); self.g.round(r(b.right() - 6.0, b.y + 4.0 + (b.h - 8.0 - k) * self.x.card_scroll / (all - b.h), 4.0, k), 2.0, 0xffffff50); }
+    }
+    /// The card, 300 wide; gives its height.
+    fn server_card(&mut self, x: f64, y: f64, on: bool) -> f64 {
+        let info = self.x.info.clone();
+        let (name, domain) = (self.name.clone(), self.domain.clone());
+        let key = format!("server:{}", crate::net::host_port(&domain));
+        let (bx, w) = (x + 16.0, 268.0);
+        let bar = r(x, y, 300.0, 96.0);
+        let plain = match self.x.icons.get(&key) { Some(Pic::Got(i)) => i.main_colour(), _ => None }.unwrap_or(avatar_colour(&domain));
+        self.with_banner(|s, i| match i { Some(i) => { s.animate("server-banner", i, true); s.g.image(i, bar, 0.0, 1.0); } None => s.g.rect(bar, plain) });
+        self.g.circle(x + 56.0, y + 96.0, 42.0, bg2());
+        let ic = r(x + 19.0, y + 59.0, 74.0, 74.0);
+        self.server_icon(&domain, &name, ic, 37.0, 28.8);
+        if matches!(self.x.icons.get(&key), Some(Pic::Got(_))) { self.hit(ic, Act::Picture(key), Cursor::Hand, ""); }
+        let mut cy = y + 144.0;
+        let l = self.g.layout(&name, st(16.0, 800).wrap(w, 21.0), &[]);
+        self.g.draw(&l, bx, cy, strong());
+        cy += l.h + 8.0;
+        let label = |s: &App, t: &str, cy: &mut f64| { s.g.textc(t, bx, *cy + 7.0, st(11.2, 800).spacing(0.34), muted()); *cy += 18.0; };
+        let about = info.s("description").trim().to_string();
+        if !about.is_empty() {
+            label(self, "ABOUT", &mut cy);
+            let links = find_links(&about);
+            let l = self.g.layout(&about, st(13.76, 400).wrap(w, 20.0), &links.iter().map(|l| (l.0.clone(), Mark::Color(accent()))).collect::<Vec<_>>());
+            self.g.draw(&l, bx, cy, ink());
+            let h = l.h;
+            if on && !links.is_empty() { self.spots(String::new(), r(bx, cy, l.w, l.h), l, &about, links.into_iter().map(|l| (l.0, Act::Link(l.1))).collect()); }
+            cy += h + 12.0;
+        }
+        let owner = info.s("owner");
+        if !owner.is_empty() {
+            self.g.icon("crown", bx, cy + 1.0, 14.0, YELLOW);
+            let who = self.display(&owner);
+            self.g.textc(&format!("Owned by {who}"), bx + 18.0, cy + 8.0, st(12.8, 400).max(w - 18.0), muted());
+            cy += 30.0;
+        }
+        label(self, "SERVER VERSION", &mut cy);
+        let b = info.get("build");
+        let (commit, ours) = (b.s("commit"), b.s("name") == "chriscord-server");
+        let (title, sub) = if !ours { ("Version unknown".to_string(), "This server doesn’t say which version it runs.".to_string()) }
+            else {
+                let day = util::parse_time(b.get("commit_date").str()).map(util::short_date);
+                let parts: Vec<String> = [Some(commit.get(..7).unwrap_or("")).filter(|c| !c.is_empty()).map(|c| format!("commit {c}")), day, b.b("modified").then(|| "with changes of its own".into())].into_iter().flatten().collect();
+                (format!("chriscord-server {}", b.s("version")), parts.join(" · "))
+            };
+        self.g.icon("info", bx, cy + 1.0, 18.0, muted());
+        self.g.text(&title, bx + 26.0, cy, st(13.44, 700).max(w - 26.0), strong());
+        cy += 19.0;
+        if !sub.is_empty() {
+            let at = commit.get(..7).filter(|_| ours && commit.bytes().all(|c| c.is_ascii_hexdigit())).map(|c| 0..7 + c.len());
+            let l = self.g.layout(&sub, st(12.3, 400).wrap(w - 26.0, 17.0), &at.iter().map(|a| (a.clone(), Mark::Color(accent()))).collect::<Vec<_>>());
+            self.g.draw(&l, bx + 26.0, cy, muted());
+            let h = l.h;
+            if let (true, Some(at)) = (on, at) {
+                let repo = b.s("repository");
+                let repo = if repo.starts_with("https://github.com/") { repo } else { REPO.into() };
+                self.spots(String::new(), r(bx + 26.0, cy, l.w, l.h), l, &sub, vec![(at, Act::Link(format!("{repo}/commit/{commit}")))]);
+            }
+            cy += h;
+        }
+        cy - y + 16.0
+    }
+}

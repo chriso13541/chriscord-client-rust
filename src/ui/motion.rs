@@ -38,6 +38,9 @@ const LEAVE: f64 = 190.0;
 const SLIDE: f64 = 170.0;
 const SHIFT: f64 = 36.0;
 
+/// Whether a picture's kept with the window's others (extra.rs).
+pub fn in_icons(key: &str) -> bool { key.starts_with("web:") || key.starts_with("server:") }
+
 impl App {
     /// Whether things move at all (Appearance in settings).
     pub fn smooth(&self) -> bool { self.prefs.get("animations") != &Json::Bool(false) }
@@ -45,7 +48,7 @@ impl App {
         // Which one of each, by its name: not what's typed or chosen in it.
         let name = |d: &Dialog| match d {
             Dialog::Picture(k) => format!("Picture {k}"), Dialog::Profile(u, ..) => format!("Profile {u}"), Dialog::Plugin(p) => format!("Plugin {p}"),
-            Dialog::Add => "Add".into(), Dialog::Forget(_) => "Forget".into(), Dialog::Delete(_) => "Delete".into(), Dialog::Downloads => "Downloads".into(), Dialog::Stickers => "Stickers".into(), Dialog::Custom => "Custom".into(),
+            Dialog::Add => "Add".into(), Dialog::Forget(_) => "Forget".into(), Dialog::Delete(_) => "Delete".into(), Dialog::Downloads => "Downloads".into(), Dialog::Stickers => "Stickers".into(), Dialog::Custom => "Custom".into(), Dialog::Server => "Server".into(),
             Dialog::Emoji(..) => "Emoji".into(), Dialog::Ask(_) => "Ask".into(), Dialog::Programs => "Programs".into(), Dialog::Text(..) => "Text".into(), Dialog::Token { .. } => "Token".into(),
         };
         let chat = self.screen == Screen::Chat && self.set.is_none();
@@ -168,9 +171,9 @@ impl App {
     }
     /// Does something with the picture as it is in the chat, if that's here.
     pub fn with_small<T>(&mut self, key: &str, f: impl FnOnce(&mut App, Option<&Image>) -> T) -> T {
-        let small = if let Some(u) = key.strip_prefix("pfp:") { self.pics.remove(u) } else if key.starts_with("web:") { self.x.icons.remove(key) } else { self.files.remove(key).map(|f| f.0) };
+        let small = if let Some(u) = key.strip_prefix("pfp:") { self.pics.remove(u) } else if in_icons(key) { self.x.icons.remove(key) } else { self.files.remove(key).map(|f| f.0) };
         let o = f(self, match &small { Some(Pic::Got(i)) => Some(i), _ => None });
-        if let Some(p) = small { if let Some(u) = key.strip_prefix("pfp:") { self.pics.insert(u.into(), p); } else if key.starts_with("web:") { self.x.icons.insert(key.into(), p); } else { self.files.insert(key.into(), (p, Instant::now())); } }
+        if let Some(p) = small { if let Some(u) = key.strip_prefix("pfp:") { self.pics.insert(u.into(), p); } else if in_icons(key) { self.x.icons.insert(key.into(), p); } else { self.files.insert(key.into(), (p, Instant::now())); } }
         o
     }
 }
@@ -179,7 +182,7 @@ impl App {
 
 /// A picture that's come, and what it's for.
 #[derive(Debug)]
-pub enum Slot { File(String), View(String), Web(String), Sticker(String), Emoji(String), /** Someone's, kept still; and the same, animated. */ Still(String), Face(String), Banner(String) }
+pub enum Slot { File(String), View(String), Web(String), Sticker(String), Emoji(String), /** Someone's, kept still; and the same, animated. */ Still(String), Face(String), Banner(String), /** A server's: when it was set, and whose. */ Server(String) }
 
 /// Gives memory that's been let go of back to the system. Linux's C library
 /// would keep what a big photo needed while it was unpacked, for good.
@@ -203,6 +206,7 @@ impl App {
                     Slot::Still(_) => Image::still(&d, 160.0),
                     Slot::File(_) | Slot::Web(_) => Image::decode(&d, 1400.0).map(Image::nimble),
                     Slot::Banner(_) => Image::decode(&d, 680.0),
+                    Slot::Server(_) => Image::decode(&d, 1000.0),
                     Slot::Sticker(_) => Image::decode(&d, 320.0),
                     Slot::Emoji(_) | Slot::Face(_) => Image::decode(&d, 160.0),
                 };
@@ -225,6 +229,7 @@ impl App {
             Slot::Emoji(id) => { if i.is_none() { self.chans.values_mut().for_each(|c| c.heights.clear()); } self.emoji_pics.insert(id, pic(i)); }
             Slot::Still(u) => { self.pics.insert(u, pic(i)); }
             Slot::Face(u) => { self.x.faces.insert(u, (pic(i), Instant::now())); }
+            Slot::Server(n) => self.got_banner(&n, i),
             Slot::Banner(u) => if let Some(p) = self.profiles.get_mut(&u) { p.banner = i; },
         }
     }

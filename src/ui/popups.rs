@@ -242,6 +242,7 @@ impl App {
             if !matches!(self.pics.get(u), Some(Pic::Got(_))) { return; }
             self.x.view.who = Some((u.into(), 0, "Profile picture".into()));
             self.send(Cmd::Blob { what: "view", note: key.into(), path: format!("/api/pfp/{}", util::pct(u)) });
+        } else if key.starts_with("server:") { // all of it there is
         } else if key.starts_with("web:") { if !matches!(self.x.icons.get(key), Some(Pic::Got(_))) { return; } if !whole { self.send(Cmd::Web(key[4..].into())); } }
         else if let Some((id, i)) = key.rsplit_once('#').and_then(|(id, i)| Some((id.to_string(), i.parse::<usize>().ok()?))) {
             let m = self.find_msg(&id).cloned();
@@ -332,6 +333,7 @@ impl App {
         let id: u64 = arg.parse().unwrap_or(0);
         let err = |s: &mut App, r: Result<(), String>| if let Err(e) = r { s.toast(e) };
         match what {
+            "server-card" => { self.x.card_scroll = 0.0; self.dialog = Some(Dialog::Server); self.focus(None); }
             "downloads" => { self.x.pop_scroll = 0.0; self.dialog = if matches!(self.dialog, Some(Dialog::Downloads)) { None } else { Some(Dialog::Downloads) }; }
             "loads-clear" => self.x.loads.retain(|l| l.running()),
             "loads-folder" => { let d = crate::prefs::downloads().0; let x = util::open_outside(&d.to_string_lossy()); err(self, x); }

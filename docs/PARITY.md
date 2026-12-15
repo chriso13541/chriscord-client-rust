@@ -32,6 +32,7 @@
   retrying and the server's size limit. Encrypted here, names only in the message
 - The emoji picker with search and recents, a server's own emoji, the sticker picker
 - Members: online, away, invisible, games, custom statuses (and setting yours), nicknames
+- The server's banner (animated too) and its card: what it's about, its owner, its version
 - Profile cards: banner, colour, bio with links, what they're doing, their key and what
   chriscord.app says about it, imported people, your status and server nickname
 - Unread channels and mention counts, a mention sound and its mute per server, typing, who's in
@@ -46,6 +47,8 @@
 
 - **Voice, camera and screen sharing.** Their settings are there and saved
 - Video and audio playing in chat (they're files to save for now)
+- In the server's card: making invite links, server settings, the member list, managing bots,
+  and checking its version against the official ones
 - Making invite links, accepting a member list that was started over, approving changes to one
 - Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one

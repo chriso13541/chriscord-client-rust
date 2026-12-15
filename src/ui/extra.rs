@@ -32,6 +32,11 @@ pub struct Extra {
     /// Text picked out in a message: its id, from, to; and whether the mouse is still down.
     pub picked: Option<(String, usize, usize)>, pub picking: bool,
     pub said_custom: Json,
+    /// What the server says about itself, and servers' banners: when each
+    /// was set, and the picture.
+    pub info: Json, pub banners: HashMap<String, (i64, Image)>,
+    /// The title bar was pressed: when and where, and whether it still is.
+    pub title: Option<(Instant, (f64, f64))>, pub titled: bool,
     pub motion: motion::Motion,
     /// Whose pictures are animated; and those playing, when last shown.
     pub lively: HashSet<String>, pub faces: HashMap<String, (Pic, Instant)>,

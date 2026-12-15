@@ -22,6 +22,7 @@ mod popups;
 mod profile;
 mod results;
 mod screens;
+mod server;
 mod settings;
 mod signin;
 mod spell;
@@ -91,7 +92,7 @@ pub struct Hit { at: Rect, act: Act, cursor: Cursor, tip: &'static str }
 
 #[derive(PartialEq, Clone, Copy)]
 enum Screen { Gate, Servers, Chat }
-pub enum Dialog { Add, Forget(usize), Delete(String), Picture(String), Plugin(String), Downloads, Stickers, Custom,
+pub enum Dialog { Add, Forget(usize), Delete(String), Picture(String), Plugin(String), Downloads, Stickers, Custom, /** The card about the server. */ Server,
     /// The emoji picker: for reacting to a message, or the box; where the mouse was.
     Emoji(Option<String>, (f64, f64)),
     Ask(Box<menu::Ask>), Profile(String, Rect, profile::Place), Programs, Text(String, String),
@@ -337,6 +338,8 @@ impl App {
             Ev::Converting(id, p) => self.converting(id, p),
             Ev::Info(i) => {
                 self.server_theme = i.get("theme").clone();
+                self.got_banner_time(&i);
+                self.x.info = i.clone();
                 self.server_pic = None;
                 if i.i("icon_updated_at") > 0 { self.send(Cmd::Blob { what: "icon", note: self.domain.clone(), path: "/api/server/icon".into() }); } else { let d = self.domain.clone(); self.got_server_icon(&d, b""); }
                 if self.server_theme.i("bg_updated_at") > 0 { self.send(Cmd::Blob { what: "theme", note: String::new(), path: "/api/server/theme/background".into() }); }
@@ -347,6 +350,7 @@ impl App {
             Ev::Blob { what, note, data } => match what {
                 "icon" => self.got_server_icon(&note, &data),
                 "view" => self.unpack(motion::Slot::View(note), data),
+                "server-banner" => self.unpack(motion::Slot::Server(note), data),
                 "theme" => { self.server_pic = Some(Arc::new(data)).filter(|d| !d.is_empty()); self.dress(); }
                 _ => self.unpack(motion::Slot::Banner(note), data),
             },
@@ -476,6 +480,7 @@ impl App {
         if !self.waiting.is_empty() { let n = self.waiting.len(); self.toast(if n == 1 { "A message that was waiting on its files wasn't sent".to_string() } else { format!("{n} messages that were waiting on their files weren't sent") }); }
         self.waiting.clear(); self.files_up.clear(); self.emoji.clear(); self.emoji_pics.clear();
         (self.board, self.domain, self.warning) = Default::default();
+        self.x.info = Json::Null;
         self.chans.clear(); self.rooms.clear(); self.unread.clear(); self.people = People::default(); self.voice.clear(); self.typing.clear(); self.pics.clear(); self.files.clear();
         (self.reply, self.editing, self.offline, self.status) = (None, None, false, "online");
         self.win.title("Chriscord Rust");
@@ -589,7 +594,7 @@ impl App {
         self.g.rect(r(0.0, TITLE - 1.0, a.w, 1.0), line());
         self.hit(bar, Act::Drag, Cursor::Arrow, "");
         let w = self.logo(12.0, 15.5 - 7.0, 11.52, ink());
-        if self.screen == Screen::Chat { let t = format!("›  {}", self.name); self.g.textc(&t, 20.0 + w, 15.5, st(12.48, 400).max(a.w - 260.0), muted()); }
+        if self.screen == Screen::Chat { let b = self.board_name(); let t = format!("›  {}{}", self.name, if b.is_empty() { b } else { format!(" #{b}") }); self.g.textc(&t, 20.0 + w, 15.5, st(12.48, 400).max(a.w - 260.0), muted()); }
         for (i, act) in [Act::Close, Act::Max, Act::Min].into_iter().enumerate() {
             let b = r(a.w - 46.0 * (i + 1) as f64, 0.0, 46.0, TITLE - 1.0);
             let hot = self.hot(b);
@@ -735,6 +740,7 @@ impl App {
             Input::Focus(f) => { self.active = f; if !f { self.menu = None; } self.last_key = Instant::now(); self.dirty = true; if f { let b = self.board.clone(); self.unread.remove(&b); } }
             Input::Move(x, y) => {
                 self.mouse = (x / k, y / k);
+                if let (true, Some((_, p))) = (self.x.titled, self.x.title) { if (p.0 - self.mouse.0).abs() + (p.1 - self.mouse.1).abs() >= 4.0 { self.x.title = None; self.x.titled = false; return self.win.drag(8); } }
                 if let Some((w, a)) = self.sliding.clone() { self.slid(w, &a, false); }
                 if let Some(b) = self.held { let m = self.mouse; self.field(b).click(m, true); self.dirty = true; }
                 if self.x.picking { let m = self.mouse; self.pick_to(m); }
@@ -765,7 +771,7 @@ impl App {
                 if self.x.res.open && !matches!(act, Act::Focus(Box_::Search) | Act::Do("search-pick", _) | Act::None) { self.x.res.open = false; }
                 self.act(act);
             }
-            Input::Up(..) => { self.held = None; self.x.picking = false; self.view_up(); if let Some((w, _)) = self.sliding.take() { self.slide_done(w); self.dirty = true; } }
+            Input::Up(..) => { self.x.titled = false; self.held = None; self.x.picking = false; self.view_up(); if let Some((w, _)) = self.sliding.take() { self.slide_done(w); self.dirty = true; } }
             Input::Raw(c, down) => { self.recorded(&c, down); self.dirty = true; }
             Input::Scroll(d, _, m) if m.ctrl && !matches!(self.dialog, Some(Dialog::Picture(_))) => self.zoom_by(d.signum() * 0.1),
             // A wheel's notches are smoothed out; a touchpad is already smooth.
@@ -787,7 +793,7 @@ impl App {
         match &self.dialog {
             Some(Dialog::Picture(_)) => { let m = self.mouse; return self.view_zoom(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, m); }
             Some(Dialog::Plugin(_) | Dialog::Downloads) => { self.x.pop_scroll = (self.x.pop_scroll - d).max(0.0); self.dirty = true; return; }
-            Some(Dialog::Profile(..)) => { self.x.card_scroll = (self.x.card_scroll - d).max(0.0); self.dirty = true; return; }
+            Some(Dialog::Profile(..) | Dialog::Server) => { self.x.card_scroll = (self.x.card_scroll - d).max(0.0); self.dirty = true; return; }
             Some(Dialog::Stickers) => { self.picker_scroll = (self.picker_scroll - d).max(0.0); self.dirty = true; return; }
             _ => {}
         }
@@ -829,7 +835,7 @@ impl App {
             if self.search_key(k) || self.suggest_key(k, m) { return; }
         }
         if self.screen == Screen::Gate && self.dialog.is_none() { match k { K::Tab => return self.gate_tab(m.shift), K::Enter => return self.act(Act::GateGo), _ => {} } }
-        if self.set.is_some() || matches!(self.dialog, Some(Dialog::Ask(_) | Dialog::Profile(..) | Dialog::Custom | Dialog::Text(..) | Dialog::Token { .. })) { match k {
+        if self.set.is_some() || matches!(self.dialog, Some(Dialog::Ask(_) | Dialog::Profile(..) | Dialog::Server | Dialog::Custom | Dialog::Text(..) | Dialog::Token { .. })) { match k {
             K::Esc => { self.dirty = true; match &mut self.set { _ if self.dialog.is_some() => { if !matches!(self.dialog, Some(Dialog::Token { ok: false, .. })) { self.act(Act::CloseDialog); } } Some(s) if s.picking.is_some() => { s.picking = None; self.focus(None); } Some(s) if s.crop.is_some() => s.crop = None, _ => self.close_settings() } return; }
             K::Enter if matches!(self.dialog, Some(Dialog::Ask(_))) => return self.act(Act::AskGo),
             K::Enter if matches!(self.dialog, Some(Dialog::Custom)) => return self.act(Act::Do("custom-save", String::new())),
@@ -915,7 +921,13 @@ impl App {
             Act::Call(_) => self.toast("Voice isn't in the Rust client yet"),
             Act::Do(what, arg) => if !(self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
             Act::Focus(b) => { self.focus(Some(b)); let m = self.mouse; self.field(b).click(m, false); self.held = Some(b); }
-            Act::Drag => self.win.drag(8),
+            // Twice quickly fills the screen, or stops; once and moving drags. (Not
+            // until it moves: the system takes the mouse from then on, and
+            // the second click would never get here.)
+            Act::Drag => {
+                let m = self.mouse;
+                if self.x.title.take().is_some_and(|(t, p)| t.elapsed() < Duration::from_millis(500) && (p.0 - m.0).abs() + (p.1 - m.1).abs() < 6.0) { self.win.toggle_max(); } else { self.x.title = Some((Instant::now(), m)); self.x.titled = true; }
+            }
             Act::Edge(d) => self.win.drag(d),
             Act::Min => self.win.minimise(),
             Act::Max => self.win.toggle_max(),

@@ -84,10 +84,11 @@ impl App {
     }
 
     pub fn paint_dialog(&mut self, d: &Dialog, a: Rect) {
-        match d { Dialog::Profile(..) | Dialog::Plugin(_) | Dialog::Downloads | Dialog::Stickers => self.links.clear(), _ => {} }
+        match d { Dialog::Profile(..) | Dialog::Server | Dialog::Plugin(_) | Dialog::Downloads | Dialog::Stickers => self.links.clear(), _ => {} }
         match d {
             Dialog::Profile(u, at, place) => return self.paint_profile(u, *at, *place, a),
             Dialog::Plugin(id) => return self.paint_plugin(id, a),
+            Dialog::Server => return self.paint_server(a),
             Dialog::Downloads => return self.paint_downloads(a),
             Dialog::Stickers => return self.paint_stickers(a),
             _ => {}

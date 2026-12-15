@@ -112,7 +112,7 @@ def open_file(key, size, blob):
 ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=7071); ap.add_argument("--dir", default="/tmp/chriscord-dev")
 ap.add_argument("--max-mb", type=int, default=20); ap.add_argument("--fail", type=int, default=0, help="refuse this many uploads first"); ap.add_argument("--slow", action="store_true", help="uploads crawl")
 ap.add_argument("--quiet-members", action="store_true", help="alice doesn't answer messages")
-ap.add_argument("--theme", action="store_true", help="the server has its own look, with a picture"); ap.add_argument("--member", action="store_true", help="newcomers get only the usual permissions"); ap.add_argument("--cloud", type=int, default=0, help="a pretend chriscord.app on this port, over plain http"); ap.add_argument("--pictures", default="", help="a folder of pictures (GIFs, say) for bob to post; one called pfp.* is his own, banner.* his banner, emoji.* and sticker.* the server's"); args = ap.parse_args()
+ap.add_argument("--theme", action="store_true", help="the server has its own look, with a picture"); ap.add_argument("--member", action="store_true", help="newcomers get only the usual permissions"); ap.add_argument("--cloud", type=int, default=0, help="a pretend chriscord.app on this port, over plain http"); ap.add_argument("--pictures", default="", help="a folder of pictures (GIFs, say) for bob to post; one called pfp.* is his own, banner.* his banner, emoji.*, sticker.* and server.* (its banner) the server's"); args = ap.parse_args()
 os.makedirs(args.dir, exist_ok=True); LIMIT = args.max_mb << 20; EMOJI = {"11111111-2222-4333-8444-555555555555": "ferris", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee": "gopher"}; uploaded = {}; HIDDEN = set()
 BOTMSG = lambda kind, *f: f"chriscord-bot-v1/{kind}".encode() + b"".join(b"\0" + x.encode() for x in f)
 L = threading.RLock()
@@ -186,7 +186,7 @@ def demo():
     for f in sorted(os.listdir(args.pictures)) if args.pictures else []:
         d = open(os.path.join(args.pictures, f), "rb").read(); n, ext = f.rsplit(".", 1)
         if n == "pfp": pics["bob"] = d; pfps["bob"] = int(time.time())
-        elif n in ("emoji", "sticker"): pics["/" + n] = d
+        elif n in ("emoji", "sticker", "server"): pics["/" + n] = d
         elif n == "banner": banners["bob"] = d; profiles["bob"]["at"] = 1700000000
         else: key, blob = seal_file(d); files[n + ".e2ee"] = blob; w, h = map(int, n.split("_")[1].split("x")); say(bob, f, .55, files_=[{"u": f"/api/files/{n}.e2ee", "n": f, "m": "image/" + ext, "z": len(d), "k": b64(key), "w": w, "h": h}])
     say(alice, f"@chris have a look at https://localhost:{args.port}/channels/b1/{msgs['b1'][5]['id']} when you can", .5)
@@ -312,7 +312,7 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n)) if n else None
         if p == ["ws"]: return self.ws(q)
         with L:
-            if p == ["api", "info"]: return self.out({"name": "Dev Server", "requires_key": False, "icon_updated_at": 1700000000, "description": "", "owner": "alice", "pq_sigs": True, "require_join_v2": False, "max_upload_mb": args.max_mb, "theme": {"base": "#16261d", "accent": "#e0703a", "blur": 20, "dim": 45, "bg_updated_at": 1700000000} if args.theme else None})
+            if p == ["api", "info"]: return self.out({"name": "Dev Server", "requires_key": False, "icon_updated_at": 1700000000, "banner_updated_at": 1700000000 if "/server" in pics else 0, "description": "A place to try things on.\nNotes: https://chriscord.app", "build": {"name": "chriscord-server", "version": "0.9.1", "commit": "b52a0ea" + "0" * 33, "commit_date": "2026-12-12T10:00:00Z", "modified": False, "repository": "https://github.com/chriso13541/chriscord-server"}, "owner": "alice", "pq_sigs": True, "require_join_v2": False, "max_upload_mb": args.max_mb, "theme": {"base": "#16261d", "accent": "#e0703a", "blur": 20, "dim": 45, "bg_updated_at": 1700000000} if args.theme else None})
             if p == ["api", "bots", "revoke"]:
                 Ed25519PublicKey.from_public_bytes(bytes.fromhex(body["maker_key"])).verify(bytes.fromhex(body["sig"]), BOTMSG("revoke", body["bot_key"], body["maker_key"], str(body["at"]))); print(f"verified the end of bot {body['bot_key'][:8]}", flush=True); return self.out({"ok": True, "here": True})
             if p == ["api", "server", "theme", "background"]: return self.out(0, raw=make_png(960, 540), ct="image/png")
@@ -385,6 +385,7 @@ class H(BaseHTTPRequestHandler):
             if p == ["api", "stickers"]: return self.out([{"id": i, "name": n, "animated": False, "hidden": False, "created_by": "alice"} for i, n in STICKERS])
             if p[1] == "stickers": return self.out(0, raw=pics.get("/sticker") or make_png(320, 320 if p[2][0] == "3" else 200), ct="image/png")
             if p == ["api", "plugins"]: return self.out({"plugins": PLUGINS})
+            if p == ["api", "server", "banner"]: return self.out(0, raw=pics["/server"], ct="image/png") if "/server" in pics else self.out({"error": "No banner"}, 404)
             if p == ["api", "server", "icon"]: return self.out(0, raw=make_png(128, 128), ct="image/png")
             if p[1] == "boards" and p[3] == "pins": return self.out([m for m in reversed(msgs[p[2]]) if m["pinned"]])
             if p[1] == "boards" and p[3] == "messages" and len(p) > 4: l = msgs[p[2]]; i = next(i for i, m in enumerate(l) if m["id"] == p[5]); return self.out(l[max(0, i - 25):i + 26])

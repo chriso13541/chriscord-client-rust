@@ -68,7 +68,8 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
     src/bots.rs      making bots; games.rs: "Playing …"
     src/ui/          gfx.rs draws, win.rs is the window, the rest is the app:
                      signin.rs, chat.rs, suggest.rs (@, : and / while typing), results.rs
-                     (search and pins), profile.rs, plugins.rs, popups.rs (downloads, stickers,
+                     (search and pins), profile.rs, server.rs (banner and card),
+                     plugins.rs, popups.rs (downloads, stickers,
                      status, the picture viewer), menu.rs, settings.rs, motion.rs (fades and movement),
                      moving.rs (GIFs)
 
