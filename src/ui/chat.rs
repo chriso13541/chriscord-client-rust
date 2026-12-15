@@ -188,8 +188,10 @@ impl App {
         self.tint(a, pane);
         self.g.rect(r(a.right() - 1.0, a.y, 1.0, a.h), line());
         let top = self.sidebar_top(a);
-        let dock = r(a.x + 8.0, a.bottom() - 65.0, a.w - 17.0, 57.0);
-        self.g.push(r(a.x, a.y + top + 1.0, a.w - 1.0, dock.y - a.y - top - 9.0));
+        let bar = self.bar_height();
+        let whole = r(a.x + 8.0, a.bottom() - 65.0 - bar, a.w - 17.0, 57.0 + bar);
+        let dock = r(whole.x, a.bottom() - 65.0, whole.w, 57.0);
+        self.g.push(r(a.x, a.y + top + 1.0, a.w - 1.0, whole.y - a.y - top - 9.0));
         let mut y = a.y + top + 9.0;
         let rooms = std::mem::take(&mut self.rooms);
         for (i, room) in rooms.iter().enumerate() {
@@ -220,22 +222,15 @@ impl App {
                 if let Some(n) = unread.filter(|n| *n > 0) { let t = n.to_string(); let l = self.g.layout(&t, st(10.56, 800), &[]); let bw = (l.w + 8.0).max(16.0); let p = r(w.right() - 8.0 - bw, w.mid().1 - 8.0, bw, 16.0); self.g.round(p, 8.0, RED); self.g.centre(&t, p, st(10.56, 800), strong()); }
                 self.hit(w, if room.voice { Act::Call(b.id.clone()) } else { Act::Open(b.id.clone()) }, Cursor::Hand, "");
                 y += 30.0;
-                for u in self.voice.get(&b.id).cloned().unwrap_or_default() {
-                    self.avatar(&u, w.x + 44.0, y + 2.0, 20.0, 10.0, 1.0);
-                    let d = self.display(&u);
-                    let o = r(w.x + 38.0, y, w.w - 44.0, 24.0);
-                    if self.hot(o) { self.g.round(o, 4.0, bg3()); self.avatar(&u, w.x + 44.0, y + 2.0, 20.0, 10.0, 1.0); }
-                    self.g.textc(&d, w.x + 72.0, y + 12.0, st(13.6, 400).max(w.w - 90.0), muted());
-                    self.hit(o, Act::Voice(u.clone()), Cursor::Hand, "");
-                    y += 25.0;
-                }
+                if room.voice { y = self.occupants(&b.id, w, y); }
             }
         }
         self.rooms = rooms;
         self.g.pop();
 
-        self.g.round(dock, 10.0, bg2());
-        self.g.border(dock, 10.0, 1.0, line());
+        self.g.round(whole, 10.0, bg2());
+        self.g.border(whole, 10.0, 1.0, line());
+        if bar > 1.0 { self.call_bar(r(whole.x, whole.y, whole.w, bar)); }
         let me = self.me.clone();
         let p = r(dock.x + 9.0, dock.y + 9.0, dock.w - 150.0, 39.0);
         let hot = self.hot(p);
@@ -250,7 +245,8 @@ impl App {
         let said = self.own_status().map(|(e, t)| format!("{} {t}", if e.starts_with("c:") { "" } else { &e }).trim().to_string()).filter(|t| !t.is_empty() && s != "offline");
         self.g.text(said.as_deref().unwrap_or(match s { "online" => "Online", "idle" => "Away", "invisible" => "Invisible", _ => "Offline" }), dock.x + 52.0, dock.y + 31.0, st(11.84, 400).max(p.w - 50.0), muted());
         self.hit(p, Act::Status, Cursor::Hand, "Your profile and status");
-        for (i, (ic, what)) in [("settings", "Settings"), ("headphones", "Voice"), ("mic", "Voice")].into_iter().enumerate() { self.tool(ic, r(dock.right() - 77.0 - 32.0 * i as f64, dock.y + 14.5, 28.0, 28.0), 20.0, muted(), if i == 0 { Act::Settings("profile") } else { Act::Soon(what) }, if i == 0 { "Settings" } else { "" }); }
+        self.tool("settings", r(dock.right() - 77.0, dock.y + 14.5, 28.0, 28.0), 20.0, muted(), Act::Settings("profile"), "Settings");
+        self.call_buttons(dock.right() - 109.0, dock.y + 14.5);
         self.g.icon("verified_user", dock.right() - 41.0, dock.y + 21.0, 15.0, if self.warning.is_empty() { GREEN } else { RED });
         self.g.circle(dock.right() - 17.0, dock.y + 28.5, 4.0, if self.offline { RED } else { GREEN });
     }
@@ -283,7 +279,8 @@ impl App {
     /// Whether mentions are silent on this server.
     pub fn hushed(&self) -> bool { self.prefs.get("mentions_muted").b(&crate::net::host_port(&self.domain)) }
 
-    pub fn board_name(&self) -> String { self.rooms.iter().flat_map(|r| &r.boards).find(|b| b.id == self.board).map(|b| b.name.clone()).unwrap_or_default() }
+    pub fn board_name(&self) -> String { self.name_of_board(&self.board) }
+    pub fn name_of_board(&self, id: &str) -> String { self.rooms.iter().flat_map(|r| &r.boards).find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_default() }
 
     /// The message box at the bottom of `a`; gives the height it takes.
     fn composer(&mut self, a: Rect) -> f64 {

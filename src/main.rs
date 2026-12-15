@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console behind the window
 
-mod account; mod crypto; mod e2ee; mod bots;
+mod account; mod call; mod crypto; mod e2ee; mod bots;
 mod cloud;
 mod files;
 mod games;
@@ -123,6 +123,13 @@ fn cli() {
         Ev::Info(j) => println!("info theme={}", j.get("theme")),
         Ev::Profile(u) => println!("profile {u}"),
         Ev::Slug(s) => println!("slug {s}"),
+        Ev::Voice(v) => { let mut c: Vec<String> = v.channels.iter().map(|(b, u)| format!("{b}={}", u.iter().map(|u| format!("{u}{}{}{}", if v.back_soon.get(b).is_some_and(|r| r.contains(u)) { "?" } else { "" }, if v.mutes.get(u).is_some_and(|m| m.0) { "-" } else { "" }, if v.server.contains_key(u) { "!" } else { "" })).collect::<Vec<_>>().join(","))).collect(); c.sort(); println!("voice {}", c.join(" ")); }
+        Ev::Call(None) => println!("call none"),
+        Ev::Call(Some(c)) => println!("call {} {:?} code={} {:?}", c.board, c.stage, c.code.replace(' ', ""), c.with),
+        Ev::Speaking(u, on) => println!("speaking {u} {on}"),
+        Ev::Mute(m, d) => println!("mute {m} {d}"),
+        Ev::Moved { by, board } => println!("moved {board} by {by}"),
+        Ev::Sound(s) => println!("sound {s}"),
         Ev::Game(g) => println!("game {g:?}"),
         _ => {}
     };
@@ -170,6 +177,14 @@ fn cli() {
             "presence" => Cmd::Presence(n()),
             "picture" => Cmd::Picture(n()),
             "sleep" => { std::thread::sleep(std::time::Duration::from_millis(n().parse().unwrap_or(1000))); continue }
+            // join <board>, mute <muted> <deafened> (1/0), devices <mic> <speakers>,
+            // audio {"audio": …, "people": …} as the settings have them
+            "join" => Cmd::Join(n()),
+            "leave" => Cmd::Leave,
+            "mute" => Cmd::Mute(n() == "1", n() == "1"),
+            "devices" => Cmd::Devices(n(), n()),
+            "mictest" => Cmd::MicTest(n() == "1"),
+            "audio" => { call::audio::configure(&json::Json::parse(a).unwrap_or_default()); continue }
             "quit" => return,
             _ => { println!("?"); continue }
         });
@@ -181,6 +196,7 @@ fn main() {
         Some("--crypto-vectors") => crypto_vectors(),
         Some("--go-vectors") => go_vectors(),
         Some("--go-lane") => lanes::go_lane(),
+        Some("--go-call") => call::crypt::go_call(),
         Some("--cli") => cli(),
         Some("--pick-files") => std::process::exit(ui::pick::child(&std::env::args().skip(2).collect::<Vec<_>>())),
         Some("--version") => println!("chriscord-client-rust {}", env!("CARGO_PKG_VERSION")),

@@ -11,7 +11,7 @@ so your accounts, servers and everything remembered about people's keys are ther
 It's a separate program from the Go client: its own name (`chriscord-rust`), icon, window
 and start-up entry, and a small RUST by the logo so you can tell which one you're in.
 
-**Text chat is in; voice, camera and screen sharing aren't yet.**
+**Text chat and voice calls are in; cameras and screen sharing aren't yet.**
 [docs/PARITY.md](docs/PARITY.md) lists what's in and what isn't.
 
 It draws with the processor, so it needs no graphics card or driver, and it draws the same
@@ -19,13 +19,15 @@ pixels on every system: it brings its own fonts, emoji and icons.
 
 ## Building
 
-Needs Rust 1.89+ and a C compiler (for the crypto library, aws-lc). Cargo fetches the rest.
+Needs Rust 1.89+ and a C compiler (for the crypto library, aws-lc, and RNNoise, which is in
+`rnnoise/`). Cargo fetches the rest.
 
     cargo build --release
     ./target/release/chriscord-rust
 
 On Linux the window needs libX11, libXcursor, libXi, libxkbcommon and libxkbcommon-x11,
-which desktops have. On Wayland it runs through XWayland; `--features wayland` adds speaking
+which desktops have. Calls need
+PulseAudio or PipeWire (with pipewire-pulse) running, and nothing installed to build. On Wayland it runs through XWayland; `--features wayland` adds speaking
 Wayland itself, with `CHRISCORD_WAYLAND=1` (files can't be dropped on it there).
 
 Optional, and only that feature is missing without them: GTK 3, `zenity` or `kdialog` to choose
@@ -63,6 +65,10 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
     src/prefs.rs     where settings are kept, and which file each is in
     src/cloud.rs     the chriscord.app account: signing in, syncing, changing it
     src/remember.rs  "Keep me signed in": the same saved sign-in as the Go client's
+    src/session/voice.rs  calls: joining, who's in them, getting one back after a drop
+    src/call/        their sound: crypt.rs (keys and sealed frames), rtc.rs (WebRTC, by str0m),
+                     audio.rs (volumes, speech detection, smooth playback), codec.rs (Opus and
+                     RNNoise), sound.rs (microphone and speakers)
     src/lanes.rs     encrypted connections to plugins
     src/search.rs    reading a search, and matching messages to it; preview.rs: link previews
     src/bots.rs      making bots; games.rs: "Playing …"
@@ -71,9 +77,9 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
                      (search and pins), profile.rs, server.rs (banner and card),
                      plugins.rs, popups.rs (downloads, stickers,
                      status, the picture viewer), menu.rs, settings.rs, motion.rs (fades and movement),
-                     moving.rs (GIFs)
+                     moving.rs (GIFs), calls.rs (the call bar and who's talking), keys.rs (keybinds)
 
-`roster.rs`, `e2ee.rs`, `pins.rs`, `cloud.rs`, `lanes.rs`, `remember.rs` and `bots.rs` have to stay in step with the Go
+`call/crypt.rs`, `roster.rs`, `e2ee.rs`, `pins.rs`, `cloud.rs`, `lanes.rs`, `remember.rs` and `bots.rs` have to stay in step with the Go
 client. Settings the two share are in the Go client's files; ones it keeps inside its web
 page (audio devices, keybinds, per-person volume, auto-join) are in `chriscord_rust.json`.
 

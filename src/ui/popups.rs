@@ -12,7 +12,7 @@ impl Loading { fn running(&self) -> bool { matches!(self.state, Load::Place(_) |
 /// The picture being looked at: how far in, and where (its middle from the
 /// window's, in window pixels). `full` is it at its own size, once that's here.
 #[derive(Default)]
-pub struct View { pub zoom: f64, at: (f64, f64), pub full: Option<Image>, key: String, grab: Option<((f64, f64), (f64, f64))>, moved: bool, fit: f64, pub rect: Rect, /** Where it was in the chat; where it's drawn now, and since when. */ pub from: Option<Rect>, pub now: Option<Rect>, pub stepped: Option<Instant>, who: Option<(String, i64, String)>, meta: Option<Att> }
+pub struct View { /** When it was opened, by the click that did. */ opened: Option<Instant>, pub zoom: f64, at: (f64, f64), pub full: Option<Image>, key: String, grab: Option<((f64, f64), (f64, f64))>, moved: bool, fit: f64, pub rect: Rect, /** Where it was in the chat; where it's drawn now, and since when. */ pub from: Option<Rect>, pub now: Option<Rect>, pub stepped: Option<Instant>, who: Option<(String, i64, String)>, meta: Option<Att> }
 
 const WORDS: Box_ = Box_::S("custom");
 const UNTIL: [(&str, &str); 6] = [("", "Don’t clear"), ("30", "30 minutes"), ("60", "1 hour"), ("240", "4 hours"), ("today", "Today"), ("week", "This week")];
@@ -235,7 +235,7 @@ impl App {
     /// Opens a picture: what's here already at once, then all of it.
     pub fn view(&mut self, key: &str) {
         let from = if self.smooth() { self.picture_at(key, None) } else { None };
-        self.x.view = View { zoom: 1.0, key: key.into(), from, ..Default::default() };
+        self.x.view = View { zoom: 1.0, key: key.into(), from, opened: Some(Instant::now()), ..Default::default() };
         // (An animation's all here already, and goes on from where it is.)
         let whole = self.with_small(key, |_, i| i.is_some_and(|i| i.length().is_some()));
         if let Some(u) = key.strip_prefix("pfp:") {
@@ -257,6 +257,9 @@ impl App {
     }
     /// A message, wherever it's on screen: the channel, what was found, the pins.
     pub fn find_msg(&self, id: &str) -> Option<&Msg> { self.msg(id).or_else(|| self.x.res.all().iter().find(|m| m.id == id)) }
+    /// Just opened: the rest of a double click, or the wheel still turning,
+    /// isn't asking to zoom (or to close it again).
+    pub fn view_fresh(&self) -> bool { self.x.view.opened.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) }
     pub fn view_zoom(&mut self, by: f64, about: (f64, f64)) {
         let v = &mut self.x.view;
         let z = (v.zoom * by).clamp(1.0, (8.0f64).max(8.0 / v.fit.max(0.01)));

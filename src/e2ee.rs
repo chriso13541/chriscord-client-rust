@@ -31,7 +31,7 @@ fn box_context(v: &str, board: &str, gen: i64, from: &str, to: &str, from_x: &Ke
 }
 
 /// The one-off key of a hybrid box: breaking it takes X25519 *and* ML-KEM.
-fn hybrid(dh: &Key, ss: &Key, ek: &[u8], ct: &[u8], ctx: &[u8]) -> Key {
+pub fn hybrid(dh: &Key, ss: &Key, ek: &[u8], ct: &[u8], ctx: &[u8]) -> Key {
     let mut ikm = [dh.as_slice(), ss].concat();
     let info = [b"chriscord-e2ee-v2/hybrid\0", PQ_SUITE.as_bytes(), b"\0", &sha256(ek), &sha256(ct), ctx].concat();
     let k = crypto::hkdf(&ikm, &info);

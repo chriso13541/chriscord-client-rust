@@ -1,6 +1,6 @@
 //! Settings: the Go client's pages, in its order and words. What's kept
-//! where is in prefs.rs. Voice, camera and screen sharing choices are saved
-//! but do nothing until this client has calls; their pages say so.
+//! where is in prefs.rs. Camera and screen sharing choices are saved but do
+//! nothing until this client has them; their pages say so.
 
 use super::menu::{it, Ask};
 use super::profile::{Card, Crop};
@@ -36,6 +36,8 @@ fn act(what: &'static str, arg: impl Into<String>) -> Act { Act::Do(what, arg.in
 fn ago(t: i64) -> String { match crate::util::now() - t { s if s < 60 => "just now".into(), s if s < 3600 => format!("{} min ago", s / 60), s if s < 86400 => format!("{} h ago", s / 3600), s if s < 172800 => "yesterday".into(), s => format!("{} days ago", s / 86400) } }
 fn day(t: i64) -> String { let l = crate::util::local(t); format!("{} {}, {}", ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][l.mon.min(11)], l.d, l.y) }
 fn mb(b: u64) -> String { if b >= 1 << 30 { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) } else if b >= 1 << 20 { format!("{} MB", (b + (1 << 19)) >> 20) } else { format!("{} KB", (b + 1023) / 1024) } }
+/// The keys that are a modifier, left and right.
+pub fn mod_keys(m: &str) -> impl Iterator<Item = String> { MODS.iter().find(|x| x.0 == m).map(|x| x.1).into_iter().flatten().map(String::from) }
 fn key_name(c: &str) -> String {
     for p in ["Key", "Digit"] { if let Some(k) = c.strip_prefix(p) { return k.into(); } }
     if let Some(k) = c.strip_prefix("Mouse") { return format!("Mouse {k}"); }
@@ -57,6 +59,9 @@ fn beside(p: &std::path::Path, end: &str) -> std::path::PathBuf { let mut s = p.
 fn devices() -> [Vec<(String, String)>; 3] {
     let run = |c: &str, a: &[&str]| std::process::Command::new(c).args(a).env("LC_ALL", "C").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     let mut out: [Vec<(String, String)>; 3] = Default::default();
+    #[cfg(not(target_os = "linux"))]
+    { (out[0], out[1]) = (crate::call::sound::list(true), crate::call::sound::list(false)); }
+    if cfg!(target_os = "linux") {
     if let Some(j) = run("pw-dump", &["--no-colors"]).and_then(|s| Json::parse(&s)) {
         for o in j.arr().iter().filter(|o| o.s("type") == "PipeWire:Interface:Node") {
             let p = o.get("info").get("props");
@@ -70,6 +75,7 @@ fn devices() -> [Vec<(String, String)>; 3] {
             if let Some(n) = l.strip_prefix("Name: ") { name = n.into(); } else if let Some(d) = l.strip_prefix("Description: ") { if !name.is_empty() && !name.ends_with(".monitor") { out[i].push((format!("sys:{name}"), d.into())); } name.clear(); }
         }
     } }
+    }
     for e in std::fs::read_dir("/sys/class/video4linux").into_iter().flatten().flatten() {
         // A camera's other nodes (for its details) have a higher index.
         let read = |n: &str| std::fs::read_to_string(e.path().join(n)).unwrap_or_default().trim().to_string();
@@ -210,7 +216,7 @@ impl App {
     fn line_box(&mut self, p: &mut Pen, b: Box_, hint: &str, secret: bool) { self.need(b, secret, false); self.input_box(b, r(p.x, p.y, p.w, 37.0), hint); p.y += 45.0; }
     fn card(&self, b: Rect) { self.g.round(b, 8.0, bg2()); self.g.border(b, 8.0, 1.0, line()); }
     fn swatch(&mut self, x: f64, y: f64, c: Col, what: &'static str) { let b = r(x, y, 44.0, 32.0); self.g.round(b, 6.0, c); self.g.border(b, 6.0, 1.0, if self.hot(b) { ink() } else { line() }); self.hit(b, act("colour", what), Cursor::Hand, "Pick a colour"); }
-    /// For pages whose choices wait for calls.
+    /// For choices that wait for something that isn't here yet.
     fn later(&mut self, p: &mut Pen, t: &str) {
         let l = self.g.layout(t, st(13.2, 400).wrap(p.w - 58.0, 19.0), &[]);
         let b = r(p.x, p.y, p.w, l.h + 22.0);
@@ -672,7 +678,7 @@ impl App {
         self.g.border(r(p.x, p.y, w, 140.0), 8.0, 1.0, line());
         self.g.text("SPEAKING RING", p.x + 15.0, p.y + 14.0, st(12.48, 700).spacing(0.25), muted());
         self.choice(r(p.x + 15.0, p.y + 36.0, w - 30.0, 36.0), match ring.as_str() { "instant" => "On / off", "grow" => "Grow", _ => "Fade" }, "ring", true);
-        self.g.text("The green ring around someone in a call while they're talking: On / off shows and hides it at once, Fade fades it in and out, Grow gets bigger the louder they are. Used once this client has calls.", p.x + 15.0, p.y + 82.0, st(12.8, 400).wrap(w - 30.0, 19.2), muted());
+        self.g.text("The green ring around someone in a call while they're talking: On / off shows and hides it at once, Fade fades it in and out, Grow gets bigger the louder they are.", p.x + 15.0, p.y + 82.0, st(12.8, 400).wrap(w - 30.0, 19.2), muted());
         p.y += 158.0;
         self.boxed_tick(p, &[("Animations", self.smooth(), "c-motion", "Things fade, slide and grow as they open and close, and pictures fly to their place. This doesn’t need a graphics card; turn it off if you’d rather everything happened at once. GIFs play either way.".into()), ("Elastic scrolling", self.client.b("elasticScroll"), "c-elastic", "A small bounce when you scroll past the top or bottom of the chat.".into())]);
         let side = p.w > 860.0;
@@ -839,12 +845,11 @@ impl App {
 
     // ── Voice, keybinds, screen sharing ──────────────────────────────────────
 
-    fn own(&self, k: &str, n: &str, or: i64) -> i64 { let v = self.prefs.get(k).get(n); if v.is_null() { or } else if let Json::Bool(b) = v { *b as i64 } else { v.int() } }
+    pub fn own(&self, k: &str, n: &str, or: i64) -> i64 { let v = self.prefs.get(k).get(n); if v.is_null() { or } else if let Json::Bool(b) = v { *b as i64 } else { v.int() } }
     fn device(&self, n: &str, i: usize) -> String { let id = self.prefs.get("audio").s(n); if id.is_empty() { return if i == 2 { "First camera found" } else { "System default" }.into(); } self.set.as_ref().unwrap().devices[i].iter().find(|d| d.0 == id).map_or("Not plugged in right now".into(), |d| d.1.clone()) }
 
     fn page_voice(&mut self, p: &mut Pen) {
         self.h2(p, "Voice & Video Settings");
-        self.later(p, "Calls aren’t in this client yet. Everything below is saved and will be used once they are. The @mention sound already works.");
         for (t, n, i) in [("Microphone", "mic", 0), ("Speaker", "speaker", 1)] { self.tag(p, t); let d = self.device(n, i); self.choice(r(p.x, p.y, p.w, 37.0), &d, n, true); p.y += 55.0; }
         let a = |s: &App, n: &str, or: i64| s.own("audio", n, or);
         self.tag(p, "Input Volume");
@@ -868,7 +873,9 @@ impl App {
         let auto = a(self, "autoSensitivity", 1) != 0;
         self.check(p, "Automatically determine input sensitivity", auto, "v-autoSensitivity");
         if !auto { let v = a(self, "thresholdDB", -50); self.slider(p, "v-sens", v as f64, -100.0, 0.0, &format!("{v} dB")); }
+        self.mic_meter(p, if auto { None } else { Some(a(self, "thresholdDB", -50)) });
         self.sub(p, "Video");
+        self.later(p, "Cameras aren’t in this client yet. These are saved for then.");
         self.tag(p, "Camera");
         let d = self.device("camera", 2); self.choice(r(p.x, p.y, p.w, 37.0), &d, "camera", true); p.y += 50.0;
         let on = a(self, "selfView", 1) != 0; self.check(p, "Show my own camera in calls", on, "v-selfView");
@@ -887,6 +894,28 @@ impl App {
         self.check(p, "Play a sound when someone @mentions you", s.b("mention"), "snd-mention");
     }
 
+    /// Hearing yourself, and how loud the microphone is.
+    fn mic_meter(&mut self, p: &mut Pen, at: Option<i64>) {
+        use crate::call::audio;
+        use std::sync::atomic::Ordering::Relaxed;
+        p.y += 6.0;
+        self.tag(p, "Mic Test");
+        let on = self.keys.test;
+        self.grey(p.x, p.y, if on { "Stop" } else { "Test my microphone" }, if on { "close" } else { "mic" }, act("mic-test", ""), true);
+        p.y += 46.0;
+        if on || self.call.is_some() {
+            let (level, edge, open) = (audio::LEVEL.load(Relaxed), at.unwrap_or(audio::EDGE.load(Relaxed) as i64), audio::OPEN.load(Relaxed));
+            let b = r(p.x, p.y, p.w.min(460.0), 10.0);
+            self.g.round(b, 5.0, bg2());
+            let k = (level as f64 + 100.0) / 100.0;
+            if k > 0.02 { self.g.round(r(b.x, b.y, (b.w * k).max(10.0), b.h), 5.0, if open { GREEN } else { muted() }); }
+            self.g.round(r(b.x + b.w * (edge as f64 + 100.0) / 100.0 - 1.0, b.y - 4.0, 2.0, b.h + 8.0), 1.0, ink());
+            p.y += 22.0;
+        }
+        self.say(p, if on { "You're hearing yourself as the others would. The line is where it starts counting as speech. (With speakers rather than headphones it'll echo.)" } else { "Plays your microphone back to you, as the others would hear it." });
+        p.y += 10.0;
+    }
+
     fn binds(&self) -> Vec<Json> { self.prefs.get("keybinds").arr().to_vec() }
     fn set_binds(&mut self, v: Vec<Json>) { self.prefs.set("keybinds", Json::Arr(v)); self.save_prefs(); self.saved("Saved", true); }
     fn keys_of(b: &Json) -> Vec<String> {
@@ -899,7 +928,7 @@ impl App {
 
     fn page_keybinds(&mut self, p: &mut Pen) {
         self.h2(p, "Keybinds");
-        self.later(p, "Every action here is about calls, which aren’t in this client yet. Your keybinds are saved for when they are.");
+        if cfg!(target_os = "macos") { self.later(p, "Keybinds don’t work on macOS yet."); } else { self.say(p, "These work whichever window you're in: hold a key to talk in the middle of a game."); if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() { self.later(p, "Your desktop uses Wayland, which only lets apps see keys pressed in their own window. Keybinds work while Chriscord (or another app running through XWayland, as many games do) is in front."); } p.y += 10.0; }
         self.grey(p.x, p.y, "Add a Keybind", "add", act("kb-add", ""), true);
         p.y += 46.0;
         let v = self.binds();
@@ -909,6 +938,8 @@ impl App {
             let a = ACTIONS.iter().find(|a| a.0 == b.s("action")).copied().unwrap_or(("", "Unknown", ""));
             let mut notes = vec![];
             if !a.2.is_empty() { notes.push((a.2.to_string(), muted())); }
+            if matches!(a.0, "toggle_camera" | "toggle_screen_share") { notes.push(("Cameras and screen sharing aren’t in this client yet.".into(), YELLOW)); }
+            if !b.s("key").is_empty() && !super::keys::works(b.get("key").str()) { notes.push(("This key can’t be noticed on this computer.".into(), YELLOW)); }
             if a.0 == "push_to_talk" && self.own("audio", "ptt", 0) == 0 { notes.push(("Input Mode is Voice Activity right now, so this does nothing until you switch to Push to Talk.".into(), YELLOW)); }
             let key = b.s("key");
             if !key.is_empty() && v.iter().enumerate().any(|(j, o)| j != i && o.s("key") == key && o.get("mods") == b.get("mods")) { notes.push(("Another keybind uses the same keys — both will run.".into(), YELLOW)); }
@@ -935,7 +966,7 @@ impl App {
         self.sub(p, "Built-in shortcuts");
         self.say(p, "These work while Chriscord's window is focused, as on Discord.");
         p.y += 8.0;
-        for (t, k) in [("Toggle Mute (with calls)", vec!["Ctrl", "Shift", "M"]), ("Toggle Deafen (with calls)", vec!["Ctrl", "Shift", "D"]), ("Zoom in / out / reset", vec!["Ctrl", "+", "-", "0"]), ("Edit your last message", vec!["↑"])] {
+        for (t, k) in [("Toggle Mute", vec!["Ctrl", "Shift", "M"]), ("Toggle Deafen", vec!["Ctrl", "Shift", "D"]), ("Zoom in / out / reset", vec!["Ctrl", "+", "-", "0"]), ("Edit your last message", vec!["↑"])] {
             self.g.textc(t, p.x, p.y + 15.0, st(14.08, 400), ink());
             let k: Vec<String> = k.into_iter().map(String::from).collect();
             let w: f64 = k.iter().map(|k| (self.g.layout(k, st(12.48, 600), &[]).w + 14.0).max(22.0) + 4.0).sum();
@@ -971,7 +1002,7 @@ impl App {
 
     fn page_share(&mut self, p: &mut Pen) {
         self.h2(p, "Screen Sharing");
-        self.later(p, "Screen sharing comes after voice calls. These are saved for then.");
+        self.later(p, "Screen sharing isn’t in this client yet. These are saved for then.");
         self.g.text("Sharing your screen", p.x, p.y, st(16.0, 700), strong());
         p.y += 32.0;
         let on = self.own("share", "resume", 1) != 0;
@@ -1362,7 +1393,7 @@ impl App {
         let v = lo + (hi - lo) * fx;
         let n = v.round() as i64;
         match what {
-            "menu-volume" => { self.prefs.at("people").at(arg).set("volume", n); self.set_menu_volume(n); }
+            "menu-volume" => { self.prefs.at("people").at(arg).set("volume", n); self.hear(); self.set_menu_volume(n); }
             _ if self.set.is_none() => {}
             "crop" => if let Some(c) = &mut self.s().crop { c.drag(m, start); },
             "crop-zoom" => if let Some(c) = &mut self.s().crop { c.set_zoom(v); },
@@ -1370,7 +1401,7 @@ impl App {
             "look-blur" => { self.s().look.set("blur", n); }
             "look-dim" => { self.s().look.set("dim", n); }
             "snd" => { self.client.at("sounds").set("volume", n); }
-            "v-in" | "v-out" | "v-delay" | "v-sens" => { let k = match what { "v-in" => "inputGain", "v-out" => "outputVolume", "v-delay" => "pttDelay", _ => "thresholdDB" }; let n = if what == "v-delay" { n / 10 * 10 } else { n }; self.prefs.at("audio").set(k, n); }
+            "v-in" | "v-out" | "v-delay" | "v-sens" => { let k = match what { "v-in" => "inputGain", "v-out" => "outputVolume", "v-delay" => "pttDelay", _ => "thresholdDB" }; let n = if what == "v-delay" { n / 10 * 10 } else { n }; self.prefs.at("audio").set(k, n); self.hear(); }
             _ => {}
         }
     }

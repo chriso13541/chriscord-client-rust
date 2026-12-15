@@ -8,7 +8,7 @@ use crate::jobj;
 /// What your roles on a server let you do.
 pub mod perm {
     pub const SEND: i64 = 1; pub const REACT: i64 = 4; pub const MANAGE: i64 = 8; pub const KICK: i64 = 32; pub const BAN: i64 = 64; pub const PIN: i64 = 128; pub const ADMIN: i64 = 256; pub const EMOJI: i64 = 512;
-    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const CHANNELS: i64 = 1 << 22;
+    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const CHANNELS: i64 = 1 << 22; pub const CONNECT: i64 = 1 << 4;
     pub const ALL: i64 = (1 << 27) - 1;
     /// Before the server has said.
     pub const USUAL: i64 = 1 | 2 | 4 | 16 | 128 | 1 << 11 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 16 | 1 << 17 | 1 << 18 | 1 << 23;
@@ -27,14 +27,14 @@ pub struct Item { label: String, icon: &'static str, act: Act, kind: Kind, dange
 pub struct Menu { items: Vec<Item>, at: (f64, f64) }
 
 pub fn it(label: impl Into<String>, icon: &'static str, act: Act) -> Item { Item { label: label.into(), icon, act, kind: Kind::Item, danger: false, off: false, check: None, bold: false } }
-fn line() -> Item { Item { kind: Kind::Line, ..it("", "", Act::None) } }
-fn head(t: impl Into<String>) -> Item { Item { kind: Kind::Head, ..it(t, "", Act::None) } }
+pub fn line() -> Item { Item { kind: Kind::Line, ..it("", "", Act::None) } }
+pub fn head(t: impl Into<String>) -> Item { Item { kind: Kind::Head, ..it(t, "", Act::None) } }
 impl Item {
     fn danger(self) -> Item { Item { danger: true, ..self } }
     fn off(self, off: bool) -> Item { Item { off, ..self } }
     fn check(self, on: bool) -> Item { Item { check: Some(on), ..self } }
 }
-fn say(what: &'static str, arg: impl Into<String>) -> Act { Act::Do(what, arg.into()) }
+pub fn say(what: &'static str, arg: impl Into<String>) -> Act { Act::Do(what, arg.into()) }
 
 /// A question with boxes to fill in.
 #[derive(Default)]
@@ -160,7 +160,8 @@ impl App {
     fn voice_menu(&self, u: &str) -> Vec<Item> {
         let a = self.prefs.get("people").get(u);
         let loud = if a.get("volume").is_null() { 100 } else { a.i("volume") };
-        let mut v = vec![head(self.display(u)), it("View Profile", "person", Act::Profile(u.into())), it("Mute", "", say("hush", u)).check(a.b("muted")), head("User volume"), Item { kind: Kind::Volume(u.into(), loud), ..it("", "", Act::None) }, it("Reset to 100%", "", say("loud", format!("{u}\0{}", 100)))];
+        let mut v = vec![head(self.display(u)), it("View Profile", "person", Act::Profile(u.into()))];
+        if u != self.me { v.extend([it("Mute", "", say("hush", u)).check(a.b("muted")), head("User volume"), Item { kind: Kind::Volume(u.into(), loud), ..it("", "", Act::None) }, it("Reset to 100%", "", say("loud", format!("{u}\0{}", 100)))]); }
         let here = self.voice.iter().find(|b| b.1.iter().any(|x| x == u)).map(|b| b.0.clone());
         if let (Some(here), true) = (here, self.roles.version >= 2 && self.outranks(u)) {
             v.push(line());

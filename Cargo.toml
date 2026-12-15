@@ -38,12 +38,22 @@ time = { version = "0.3", features = ["local-offset"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 unicode-normalization = "0.1.26"
 
+# Calls: WebRTC, and Opus in Rust. (RNNoise is in rnnoise/, built by build.rs.)
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+unsafe-libopus = "0.2"
+
+[build-dependencies]
+cc = "1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+x11rb = "0.13" # (which keys are held, for push to talk)
+pulseaudio = "0.3" # (its protocol, in Rust: PipeWire speaks it too)
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 rfd = { version = "0.15", default-features = false }
 pollster = "0.4"
+cpal = "0.18"
 
 [profile.release]
 opt-level = 3

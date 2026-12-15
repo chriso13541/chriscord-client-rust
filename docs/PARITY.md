@@ -38,6 +38,12 @@
   chriscord.app says about it, imported people, your status and server nickname
 - Unread channels and mention counts, a mention sound and its mute per server, typing, who's in
   each voice channel
+- Voice calls, end-to-end encrypted, with people on either client: joining, moving and leaving;
+  mute and deafen; who's talking; noise suppression (RNNoise), automatic volume and speech
+  detection; input and output volume and devices, live; each person's volume, or muting them just for
+  you; push to talk and the other keybinds from any window; a mic test; getting the call back
+  after a drop; the code to compare. Keybinds don't work on macOS, and on Wayland only while an
+  XWayland window (this one, say) is in front
 - Right-click menus, and what they lead to: pinning, nicknames, kicking and banning, channels and
   categories, server mute, deafen and moving people, emoji, several files as one .zip, auto-join
 - Settings, all eleven pages. Themes, background pictures and servers' own themes; spell
@@ -46,7 +52,8 @@
 
 ## Not yet
 
-- **Voice, camera and screen sharing.** Their settings are there and saved
+- **Camera and screen sharing**, yours or other people's. Their settings are there and saved
+- Staying in a call while you look at another server: switching servers leaves it
 - Video and audio playing in chat (they're files to save for now)
 - In the server's card: making invite links, server settings, the member list, managing bots,
   and checking its version against the official ones
@@ -63,12 +70,10 @@ For those, use the Go client; it's the same account and the same folder.
 
 ## Order that makes sense
 
-1. Voice. `webrtc-rs` (the server uses it already) or calling the same libraries the Go client
-   does; the call's key exchange is in e2ee.go and e2ee_frame.go.
-2. Screen sharing and camera. Video wants the graphics card where there is one: `wgpu` for the
+1. Screen sharing and camera. Video wants the graphics card where there is one: `wgpu` for the
    video tiles alone, with the CPU as the fallback. Capturing the screen and encoding it
    don't go through whatever draws the window, so this doesn't need GPUI either.
-3. Invites and the member list's approvals, so a server can be run from here.
+2. Invites and the member list's approvals, so a server can be run from here.
 
 ## Why it draws by itself, and not with GPUI
 

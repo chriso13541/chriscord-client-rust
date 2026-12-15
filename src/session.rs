@@ -23,6 +23,10 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod voice;
+pub use crate::call::crypt::With;
+pub use voice::{Calls, Now, Stage};
+
 pub const HISTORY_PAGE: usize = 50;
 
 // ── What goes back and forth ─────────────────────────────────────────────────
@@ -101,6 +105,14 @@ pub enum Cmd {
     /// Your own bots, and the online account: (what, its details).
     Bots(&'static str, Json),
     Online(&'static str, Json),
+    /// Calls: join a channel's (leaving any other), leave, set (muted,
+    /// deafened), which microphone and speakers, hear yourself.
+    Join(String),
+    Leave,
+    Mute(bool, bool),
+    Devices(String, String),
+    MicTest(bool),
+    Call(u64, crate::call::Ev),
 }
 
 pub enum Ev {
@@ -124,7 +136,14 @@ pub enum Ev {
     Pinned(String, bool),
     People(People),
     Typing(String, bool),
-    Voice(HashMap<String, Vec<String>>),
+    Voice(Calls),
+    /// The call you're in, if you are; you're (muted, deafened); someone
+    /// started or stopped talking; a moderator moved you.
+    Call(Option<Now>),
+    Mute(bool, bool),
+    Speaking(String, bool),
+    Moved { by: String, board: String },
+    Sound(&'static str),
     Picture(String, Vec<u8>),
     File(String, Vec<u8>),
     EmojiPicture(String, Vec<u8>),
@@ -271,6 +290,7 @@ struct Live {
     plugins_at: Option<Instant>,
     search: Option<Hunt>,
     web: String,
+    calls: Calls,
 }
 
 /// A search under way.
@@ -295,6 +315,7 @@ pub struct Core {
     syncing: bool,
     /// People whose key has changed while this has been running.
     changed: HashSet<(String, String)>,
+    voice: voice::Voice,
 }
 
 /// An invite link, taken apart: https://server/invite/CODE, and after a "#"
@@ -329,7 +350,7 @@ fn invite_links() {
 
 pub fn start(ui: Box<dyn Fn(Ev) + Send>) -> Sender<Cmd> {
     let (tx, rx) = channel();
-    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new() };
+    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new(), voice: Default::default() };
     std::thread::Builder::new().name("core".into()).spawn(move || core.run()).expect("no thread");
     tx
 }
@@ -351,7 +372,7 @@ impl Core {
         } }
         loop {
             let live = self.live.as_ref().and_then(|l| [l.share_at, l.list_at, l.people_at, l.back_at, l.plugins_at, Some(l.tick_at), Some(l.presence_at)].into_iter().flatten().min());
-            let wait = [live, self.sync_at, self.queue.front().map(|q| q.until)].into_iter().flatten().min().map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
+            let wait = [live, self.sync_at, self.queue.front().map(|q| q.until), self.call_due()].into_iter().flatten().min().map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
             match self.rx.recv_timeout(wait) {
                 Ok(c) => self.cmd(c),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -393,6 +414,7 @@ impl Core {
                 self.ui(Ev::Synced(r));
             }
             Cmd::LogOut => {
+                self.hang_up(true);
                 if let Some(id) = &self.id { remember::forget(&id.id[..16]); }
                 self.live = None; self.id = None; self.sync_at = None; self.queue.clear();
                 self.ui(Ev::LoggedOut); self.accounts();
@@ -405,12 +427,13 @@ impl Core {
             }
             Cmd::Previewed(tag, p) => { if let Some(q) = self.queue.iter_mut().find(|q| q.tag == tag) { q.preview = Some(p); } self.flush(); }
             Cmd::Connect { domain, key } => {
+                self.hang_up(true);
                 self.ui(Ev::Connecting(domain.clone()));
                 let inv = invite(&domain);
                 let r = match &inv { Some(i) => { tls::expect(&i.base, &i.cert); self.connect(&i.base, "", &i.code) } None => self.connect(&domain, &key, "") };
                 match r { Err(e) => self.ui(Ev::ConnectFailed(e.msg)), Ok(()) => if let Some(i) = inv.filter(|i| !i.secret.is_empty()) { self.join_list(i.secret) } }
             }
-            Cmd::Disconnect => { self.live = None; self.ui(Ev::Left); self.ui(Ev::Servers(account::servers())); }
+            Cmd::Disconnect => { self.hang_up(true); self.live = None; self.ui(Ev::Left); self.ui(Ev::Servers(account::servers())); }
             Cmd::RemoveServer(d) => { account::remove_server(&d); self.ui(Ev::Servers(account::servers())); self.cmd(Cmd::Sync); }
             Cmd::Game(g) => {
                 self.game = (g, util::rfc3339(util::now()));
@@ -442,6 +465,12 @@ impl Core {
                 let id = Identity::new(&id.username, id.seed);
                 std::thread::spawn(move || emit(Ev::Answer { what: "online", note: what.into(), got: cloud::go(&id, what, &a) }));
             },
+            Cmd::Join(b) => if let Err(e) = self.join(&b) { self.ui(Ev::Toast(capital(&e))); },
+            Cmd::Leave => self.hang_up(true),
+            Cmd::Mute(m, d) => self.mute(m, d),
+            Cmd::Devices(m, s) => self.sound_devices(m, s),
+            Cmd::MicTest(on) => self.mic_test(on),
+            Cmd::Call(no, e) => self.call_event(no, e),
             Cmd::Presence(p) => { self.presence = p; if let Some(l) = &mut self.live { l.presence_at = Instant::now() + Duration::from_millis(500 + crypto::random_n::<1>()[0] as u64 * 8); } }
             Cmd::Ws(no, ev) => {
                 if self.live.as_ref().is_none_or(|l| l.no != no) { return; } // a server switched away from
@@ -491,6 +520,7 @@ impl Core {
     /// Timers that have come due.
     fn due(&mut self) {
         self.flush();
+        self.call_timers();
         if !self.syncing && self.sync_at.is_some_and(|t| t <= Instant::now()) {
             self.sync_at = None;
             if let Some(id) = &self.id {
@@ -590,6 +620,7 @@ impl Core {
         self.next_no += 1;
         let mut lanes = Lanes::new(&domain);
         if let Some(o) = &old { lanes.plugins = o.lanes.plugins.clone(); lanes.plugins.iter_mut().for_each(|p| { p.set("connected", false); }); }
+        let calls = old.as_ref().map(|o| o.calls.clone()).unwrap_or_default();
         let (boards, cur, known, files, list) = match old {
             Some(l) => (l.boards, l.cur, l.known, l.files, l.list),
             None => (HashMap::new(), String::new(), HashMap::new(), HashMap::new(), List { state: ListState::Loading, problem: "checking the member list".into(), r: None, entries: vec![], last: 0, pin: list_pins().get(&scope).clone(), forks: HashSet::new(), fetch_bad: false }),
@@ -598,7 +629,7 @@ impl Core {
         self.live = Some(Live {
             no, domain: domain.clone(), me: me.clone(), fetch: fetcher(&base, &token), upload: uploader(&base, &token, info.i("max_upload_mb").clamp(0, 1 << 30) as u64 * 1024 * 1024), http, ws: Some(sock), sealed_presence, boards, locked: HashMap::new(), tried: HashMap::new(),
             cur, known, files, published: false, list, suspects: vec![], users: Json::Null, devices: HashMap::new(), first_seen: HashMap::new(),
-            share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None, lanes, plugins_at: Some(t + Duration::from_millis(400)), search: None, web: base.clone(),
+            share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None, lanes, plugins_at: Some(t + Duration::from_millis(400)), search: None, web: base.clone(), calls,
         });
         self.ui(Ev::Servers(account::servers()));
         self.ui(Ev::Connected { domain, name: title, me });
@@ -611,6 +642,7 @@ impl Core {
         self.stickers();
         let cur = self.live.as_ref().map(|l| l.cur.clone()).unwrap_or_default();
         if !cur.is_empty() { self.subscribe(&cur); }
+        self.call_again();
         self.share_keys();
         Ok(())
     }
@@ -643,6 +675,7 @@ impl Core {
         l.ws = None;
         l.back_at = Some(Instant::now() + Duration::from_millis(800));
         self.ui(Ev::Dropped);
+        self.call_lost();
     }
 
     fn reconnect(&mut self) {
@@ -942,20 +975,20 @@ impl Core {
             }
             "presence" => { self.open_presence(&j.s("username"), &j.i("conn").to_string(), j.get("blob").str()); self.show_people(); }
             "presence_gone" => { if let Some(d) = l.devices.get_mut(j.get("username").str()) { d.remove(&j.i("conn").to_string()); } self.show_people(); }
-            "voice_state" => self.ui(Ev::Voice(j.get("channels").fields().iter().map(|(b, u)| (b.clone(), u.arr().iter().map(|x| x.str().into()).collect())).collect())),
+            t if t.starts_with("voice_") => self.voice_message(j),
             "pfp_request" => self.give("pfp"),
             "profile_request" => self.give("profile"),
             "profile_updated" => self.ui(Ev::Profile(j.s("username"))),
             "server_updated" | "theme_updated" => if let Ok(i) = l.http.get("/api/info") { self.ui(Ev::Info(i)); },
             "pfp_updated" => { let _ = l.fetch.send(Fetch::Picture(j.s("username"), j.i("updated_at").max(1))); }
-            "action_denied" => { let m = j.s("message"); self.ui(Ev::Toast(if m.is_empty() { "You don’t have permission to do that".into() } else { m })); }
+            "action_denied" => { self.call_denied(); let m = j.s("message"); self.ui(Ev::Toast(if m.is_empty() { "You don’t have permission to do that".into() } else { m })); }
             "rate_limited" => self.ui(Ev::Toast("You're sending too fast — wait a second".into())),
             "kicked" => {
                 let why = j.s("reason");
                 self.live = None;
                 self.ui(Ev::ConnectFailed(format!("You were {} this server{}", if j.b("banned") { "banned from" } else { "removed from" }, if why.is_empty() { String::new() } else { format!(": {why}") })));
             }
-            _ => {} // voice, plugins, emojis…: not in this client yet
+            _ => {}
         }
     }
 
@@ -1256,6 +1289,7 @@ impl Core {
         let me = self.live.as_ref().unwrap().me.clone();
         let mut t = jobj! { "s": &self.presence };
         if !self.game.0.is_empty() { t.set("g", &self.game.0).set("t", &self.game.1); }
+        if self.in_call() { t.set("v", true); }
         // A status you've set (in the Go client, for now) goes out from here too.
         let cs = prefs::window().get("custom_status").clone();
         if cs.get("expires").opt_str().filter(|e| !e.is_empty()).and_then(parse_time).is_none_or(|e| e > util::now()) { for (k, n) in [("c", "text"), ("e", "emoji"), ("k", "set_at")] { if !cs.get(n).str().is_empty() { t.set(k, cs.s(n)); } } }
@@ -1321,6 +1355,7 @@ impl Core {
         l.list.pin.set("joins", v);
         self.save_list_pin();
         self.use_invites();
+        self.call_list_changed();
     }
     fn use_invites(&mut self) {
         let (Some(l), Some(me)) = (&mut self.live, &self.id) else { return };

@@ -7,12 +7,14 @@
 //! from its page — docs/PARITY.md says how.
 
 mod attach;
+mod calls;
 mod chat;
 mod emoji;
 mod extra;
 mod field;
 mod gfx;
 mod icons;
+mod keys;
 mod menu;
 mod motion;
 mod moving;
@@ -86,7 +88,7 @@ pub enum Note { Engine(Ev), Preview(u64, Option<Image>), Picked(Result<Vec<std::
     Chosen(&'static str, Result<Option<std::path::PathBuf>, String>),
     Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>),
     /// A background picture, softened and ready.
-    Backdrop(u64, Option<Image>), Unpacked(motion::Slot, Option<Image>) }
+    Backdrop(u64, Option<Image>), /** Bound keys that are down, in any window. */ Keys(HashSet<String>), Unpacked(motion::Slot, Option<Image>) }
 
 pub struct Hit { at: Rect, act: Act, cursor: Cursor, tip: &'static str }
 
@@ -149,7 +151,10 @@ pub struct App {
     chans: HashMap<String, Chan>,
     unread: HashMap<String, usize>,
     people: People,
-    voice: HashMap<String, Vec<String>>,
+    voice: HashMap<String, Vec<String>>, calls: Calls,
+    /// The call you're in; you're (muted, deafened); who's talking, and
+    /// since when they have been or haven't.
+    call: Option<Now>, hushed: (bool, bool), talking: HashMap<String, (bool, Instant)>, keys: calls::Binds,
     typing: HashMap<String, Instant>,
     typed: Option<Instant>,
     members: bool,
@@ -223,7 +228,7 @@ pub fn run() -> Result<(), String> {
         win, g: Gfx::new(), core, screen: Screen::Gate, dialog: None, dirty: true, zoom: (prefs.i("zoom") as f64 / 100.0).clamp(0.5, 3.0), mouse: (-1.0, -1.0), hits: vec![], hover: vec![], held: None,
         boxes: boxes.into_iter().map(|(b, s, m)| (b, Field::new(s, m))).collect(), focus: Some(Box_::Pass), active: true, last_key: Instant::now(), beat: (true, 0), toasts: vec![], busy: false, error: String::new(),
         accounts: vec![], picked: String::new(), servers: vec![], me: String::new(), domain: String::new(), name: String::new(), joining: String::new(), offline: false, warning: String::new(),
-        rooms: vec![], folded: HashSet::new(), board: String::new(), chans: HashMap::new(), unread: HashMap::new(), people: People::default(), voice: HashMap::new(), typing: HashMap::new(), typed: None,
+        rooms: vec![], folded: HashSet::new(), board: String::new(), chans: HashMap::new(), unread: HashMap::new(), people: People::default(), voice: HashMap::new(), calls: Calls::default(), call: None, hushed: (false, false), talking: HashMap::new(), keys: Default::default(), typing: HashMap::new(), typed: None,
         members: prefs.b("members") || prefs.is_null(), status: "online", reply: None, editing: None, flash: None, pics: HashMap::new(), files: HashMap::new(), links: vec![],
         post: Arc::new(post), mods: Mods::default(), next_id: 0, files_up: vec![], waiting: vec![], picking: false, dropping: false, emoji: vec![], emoji_pics: HashMap::new(),
         recent: prefs.get("recent_emoji").arr().iter().map(|e| e.str().to_string()).filter(|e| !e.is_empty()).collect(), picker_scroll: 0.0, box_at: (0.0, 0.0),
@@ -233,6 +238,7 @@ pub fn run() -> Result<(), String> {
     if prefs.i("zoom") == 0 { a.zoom = 1.0; }
     signin::find_out();
     a.prefs = prefs;
+    a.hear();
     let timing = std::env::var_os("CHRISCORD_TIMING").is_some();
     loop {
         let evs: Vec<Note> = queue.lock().unwrap().drain(..).collect();
@@ -260,6 +266,7 @@ impl App {
     fn toast(&mut self, t: impl Into<String>) { let t = t.into(); self.toasts.retain(|x| x.1.elapsed() < Duration::from_secs(5) && x.0 != t); if self.toasts.len() > 2 { self.toasts.remove(0); } self.toasts.push((t, Instant::now())); self.dirty = true; }
     fn save_prefs(&mut self) {
         self.prefs.set("zoom", (self.zoom * 100.0).round() as i64).set("members", self.members).set("recent_emoji", self.recent.iter().map(Json::from).collect::<Vec<_>>());
+        self.hear();
         if let Err(e) = util::write_atomic(&prefs_path(), self.prefs.pretty().as_bytes()) { self.toast(format!("Couldn't save that: {e}")); }
     }
     fn field(&mut self, b: Box_) -> &mut Field { self.boxes.get_mut(&b).unwrap() }
@@ -274,7 +281,7 @@ impl App {
     fn caret(&self) -> bool { self.active && (!self.blinking() || self.last_key.elapsed().as_millis() / 530 % 2 == 0) }
     fn next_wake(&self) -> i32 {
         if self.dirty { return self.frame_left(); }
-        let more = self.extra_wake().unwrap_or(i32::MAX);
+        let more = self.extra_wake().unwrap_or(i32::MAX).min(self.call_wake().unwrap_or(i32::MAX));
         let w = self.own_wake();
         if w < 0 { if more == i32::MAX { -1 } else { more } } else { w.min(more) }
     }
@@ -289,6 +296,7 @@ impl App {
     }
     fn timers(&mut self) {
         self.extra_timers();
+        self.call_timers();
         if self.stretch.0 != 0.0 { self.dirty = true; if self.stretch.1.elapsed() > Duration::from_millis(490) { self.stretch.0 = 0.0; } }
         if self.set.as_mut().is_some_and(|s| s.tick()) { self.dirty = true; }
         let n = self.toasts.len() + self.typing.len();
@@ -312,6 +320,7 @@ impl App {
             Note::Engine(e) => self.event(e),
             Note::Preview(id, p) => self.previewed(id, p),
             Note::Chosen(then, r) => self.chosen_file(then, r),
+            Note::Keys(k) => self.keys_held(k),
             Note::Devices(d) => if let Some(s) = &mut self.set { s.devices = d; },
             Note::Encoder(f, n) => if let Some(s) = &mut self.set { (s.ffmpeg, s.nvenc) = (f, Some(n)); },
             Note::Programs(p) => if let Some(s) = &mut self.set { s.programs = Some(p); },
@@ -450,7 +459,12 @@ impl App {
             }),
             Ev::People(p) => self.people = p,
             Ev::Typing(u, on) => { if on { self.typing.insert(u, Instant::now()); } else { self.typing.remove(&u); } }
-            Ev::Voice(v) => self.voice = v,
+            Ev::Call(c) => { if c.is_none() { self.talking.clear(); } self.call = c; self.hear(); }
+            Ev::Mute(m, d) => self.hushed = (m, d),
+            Ev::Speaking(u, on) => if self.talking.get(&u).is_some_and(|t| t.0) != on { self.talking.insert(u, (on, Instant::now())); },
+            Ev::Moved { by, board } => { let b = self.name_of_board(&board); self.toast(format!("{} moved you to {b}", if by.is_empty() { "A moderator" } else { &by })); }
+            Ev::Sound(s) => self.sound(s),
+            Ev::Voice(mut v) => { self.voice = std::mem::take(&mut v.channels); self.calls = v; }
             Ev::Picture(u, d) => self.got_face(u, d),
             Ev::File(id, d) => self.unpack(motion::Slot::File(id), d),
             Ev::SendFailed { tag: 0, why } => self.toast(format!("That wasn’t sent: {why}")),
@@ -485,7 +499,7 @@ impl App {
         self.waiting.clear(); self.files_up.clear(); self.emoji.clear(); self.emoji_pics.clear();
         (self.board, self.domain, self.warning) = Default::default();
         self.x.info = Json::Null;
-        self.chans.clear(); self.rooms.clear(); self.unread.clear(); self.people = People::default(); self.voice.clear(); self.typing.clear(); self.pics.clear(); self.files.clear();
+        self.chans.clear(); self.rooms.clear(); self.unread.clear(); self.people = People::default(); self.voice.clear(); self.calls = Default::default(); self.typing.clear(); self.pics.clear(); self.files.clear();
         (self.reply, self.editing, self.offline, self.status) = (None, None, false, "online");
         self.win.title("Chriscord Rust");
         (self.server_theme, self.server_pic) = (Json::Null, None);
@@ -656,7 +670,9 @@ impl App {
 
     /// Plays one of the app's sounds, through whichever player is here.
     fn sound(&self, name: &str) {
-        let data: &[u8] = match name { "mention" => include_bytes!("../../assets/sounds/mention.wav"), _ => return };
+        macro_rules! wavs { ($($n:literal)*) => { match name { $($n => include_bytes!(concat!("../../assets/sounds/", $n, ".wav")),)* _ => return } } }
+        let data: &[u8] = wavs!("mention" "join" "leave" "mute" "unmute" "deafen" "undeafen" "error");
+        if name != "mention" && !self.client.get("sounds").b("voice") { return; }
         let v = self.client.get("sounds").i("volume").clamp(0, 100);
         if v == 0 { return; }
         #[cfg(windows)]
@@ -773,6 +789,7 @@ impl App {
                 self.point();
                 if let Some(i) = self.set.as_ref().and_then(|s| s.rec.as_ref()).map(|r| r.0) { if !matches!(self.hover.first(), Some(Act::Do("kb-rec" | "kb-drop", _))) { self.stop_recording(i); self.dirty = true; return; } }
                 let act = self.hover.first().cloned().unwrap_or(Act::None);
+                if matches!(self.dialog, Some(Dialog::Picture(_))) && self.view_fresh() && !matches!(act, Act::Min | Act::Max | Act::Close | Act::Drag | Act::Edge(_)) { return; }
                 if matches!(self.dialog, Some(Dialog::Picture(_))) && act == Act::None && self.view_drag(self.mouse, true) { return; }
                 if self.x.picked.take().is_some() { self.dirty = true; }
                 // On a message's words: picking them out starts here.
@@ -800,7 +817,7 @@ impl App {
         self.menu = None;
         self.x.res.open = false;
         match &self.dialog {
-            Some(Dialog::Picture(_)) => { let m = self.mouse; return self.view_zoom(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, m); }
+            Some(Dialog::Picture(_)) => { if self.view_fresh() { return; } let m = self.mouse; return self.view_zoom(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, m); }
             Some(Dialog::Plugin(_) | Dialog::Downloads) => { self.x.pop_scroll = (self.x.pop_scroll - d).max(0.0); self.dirty = true; return; }
             Some(Dialog::Profile(..) | Dialog::Server) => { self.x.card_scroll = (self.x.card_scroll - d).max(0.0); self.dirty = true; return; }
             Some(Dialog::Stickers) => { self.picker_scroll = (self.picker_scroll - d).max(0.0); self.dirty = true; return; }
@@ -838,6 +855,7 @@ impl App {
     fn key(&mut self, k: K, m: Mods) {
         self.mods = m;
         if self.menu.is_some() { self.menu = None; self.dirty = true; if k == K::Esc { return; } }
+        if m.ctrl && m.shift { match k { K::Char('m' | 'M') => { self.call_do("mute"); return; } K::Char('d' | 'D') => { self.call_do("deafen"); return; } _ => {} } }
         if m.ctrl && k == K::Char('c') && self.focus.is_none_or(|b| !self.boxes[&b].selected()) { if let Some(t) = self.picked_text() { self.win.copy(&t); return; } }
         if self.dialog.is_none() && self.set.is_none() && self.screen == Screen::Chat {
             if m.ctrl && k == K::Char('f') { self.focus(Some(Box_::Search)); return self.search_typed(); }
@@ -927,8 +945,8 @@ impl App {
             }
             Act::Suggest(i) => { self.accept(Some(i)); }
             Act::Plugin(id) => { let open = matches!(&self.dialog, Some(Dialog::Plugin(p)) if *p == id); if open { self.act(Act::CloseDialog); } else { self.x.pop_scroll = 0.0; self.dialog = Some(Dialog::Plugin(id)); self.focus(None); } }
-            Act::Call(_) => self.toast("Voice isn't in the Rust client yet"),
-            Act::Do(what, arg) => if !(self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
+            Act::Call(b) => self.call_click(b),
+            Act::Do(what, arg) => if !(self.call_do(what) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
             Act::Focus(b) => { self.focus(Some(b)); let m = self.mouse; self.field(b).click(m, false); self.held = Some(b); }
             // Twice quickly fills the screen, or stops; once and moving drags. (Not
             // until it moves: the system takes the mouse from then on, and

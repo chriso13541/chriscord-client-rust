@@ -8,7 +8,7 @@
 set -e
 go_client=$(cd "${1:?where is chriscord-client-go?}" && pwd); here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-cp "$go_client/pqcrypt.go" "$go_client/roster.go" "$go_client/botproto.go" "$go_client/lane.go" "$t"; cp "$here/main.go.txt" "$t/main.go"
+cp "$go_client/pqcrypt.go" "$go_client/roster.go" "$go_client/botproto.go" "$go_client/lane.go" "$go_client/e2ee_frame.go" "$t"; cp "$here/main.go.txt" "$t/main.go"
 python3 "$here/extract.py" "$go_client" > "$t/parts.go"
 cd "$t"; go mod init gocheck >/dev/null 2>&1
 if go mod tidy >/dev/null 2>&1; then go build -o gx .
@@ -28,3 +28,5 @@ done
 # A plugin's encrypted lane, opened from here and taken by lane.go's own
 # plugin side, and its answer opened here.
 mkfifo back; "$here/../../target/release/chriscord-rust" --go-lane < back | ./gx lane > back
+# Calls: each side's hello, sending key and sound frames opened by the other.
+rm back; mkfifo back; "$here/../../target/release/chriscord-rust" --go-call < back | ./gx call > back
