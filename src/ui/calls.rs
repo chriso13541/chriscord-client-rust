@@ -15,6 +15,8 @@ pub struct Binds { on: Vec<bool>, /** When the microphone shuts after push to ta
 
 impl App {
     /// The channel of a call you're in on another device.
+    /// Whether the call's on the server that's on screen.
+    fn call_here(&self) -> bool { self.screen == Screen::Chat && self.call.as_ref().is_some_and(|c| c.domain == self.domain) }
     fn elsewhere(&self) -> Option<String> { if self.call.is_some() { return None; } self.voice.iter().find(|b| b.1.contains(&self.me)).map(|b| b.0.clone()) }
     fn grows(&self) -> bool { self.client.get("ringStyle").str() == "grow" }
 
@@ -48,7 +50,7 @@ impl App {
             }
             self.avatar(&u, cx - 10.0, y + 2.0, 20.0, 10.0, if gone { 0.5 } else { 1.0 });
             // How they are, from the right.
-            let (muted_, deaf) = if u == self.me && self.call.is_some() { self.hushed } else { self.calls.mutes.get(&u).copied().unwrap_or_default() };
+            let (muted_, deaf) = if u == self.me && self.call_here() { self.hushed } else { self.calls.mutes.get(&u).copied().unwrap_or_default() };
             let (smuted, sdeaf) = self.calls.server.get(&u).copied().unwrap_or_default();
             let mut x = w.right() - 24.0;
             for (is, icon, c) in [(deaf || sdeaf, "headset_off", if sdeaf { PURPLE } else { RED }), (muted_ || smuted, "mic_off", if smuted { PURPLE } else { RED }), (self.prefs.get("people").get(&u).b("muted"), "volume_off", RED)] {
@@ -76,12 +78,15 @@ impl App {
         if hot { self.g.round(p, 6.0, bg3()); }
         self.g.icon(if away.is_some() { "devices" } else { "volume_up" }, b.x + 13.0, b.y + 15.0, 21.0, c);
         self.g.text(t, b.x + 44.0, b.y + 9.0, st(14.4, 700).max(right - b.x - 50.0), c);
-        let name = self.name_of_board(&board);
+        // On another server than the one on screen: which, and back to it.
+        let there = self.call.as_ref().filter(|_| !self.call_here()).map(|c| (c.channel.clone(), c.server.clone(), c.domain.clone()));
+        let name = there.as_ref().map_or_else(|| self.name_of_board(&board), |t| format!("{} · {}", t.0, t.1));
         self.g.text(&name, b.x + 44.0, b.y + 28.0, st(11.84, 400).max(right - b.x - 50.0), if hot { ink() } else { muted() });
         if away.is_some() {
             self.button("Join here", r(right, b.y + 12.0, 78.0, 28.0), 12.8, accent(), strong(), Act::Call(board));
         } else {
-            self.hit(p, Act::Do("call-who", String::new()), Cursor::Hand, "Who you're talking to, and the call's code");
+            let back = there.and_then(|t| self.servers.iter().position(|s| s.domain == t.2));
+            match back { Some(i) => self.hit(p, Act::Join(i), Cursor::Hand, "Back to the call's server"), None => self.hit(p, Act::Do("call-who", String::new()), Cursor::Hand, "Who you're talking to, and the call's code") }
             let on = self.own("audio", "noiseSuppression", 1) != 0;
             self.tool("graphic_eq", r(right, b.y + 12.0, 28.0, 28.0), 20.0, if on { GREEN } else { muted() }, Act::Do("call-noise", String::new()), if on { "Noise suppression is on" } else { "Noise suppression is off" });
             let q = r(right + 33.0, b.y + 12.0, 28.0, 28.0);
@@ -101,15 +106,18 @@ impl App {
 
     /// Clicking a voice channel: into it, or out of the one you're in.
     pub fn call_click(&mut self, board: String) {
-        if self.call.as_ref().is_some_and(|c| c.board == board) { return self.send(Cmd::Leave); }
+        if self.call_here() && self.call.as_ref().is_some_and(|c| c.board == board) { self.call_do("call-end"); return; }
         if !self.can(perm::CONNECT) { return self.toast("You don't have permission to join voice channels on this server"); }
         if self.offline { return self.toast("Not connected"); }
         self.hear();
-        self.call = Some(Now { board: board.clone(), stage: Stage::Joining, code: String::new(), with: vec![] }); // (at once, not when it's answered)
+        self.call = Some(Now { board: board.clone(), channel: self.name_of_board(&board), domain: self.domain.clone(), server: self.name.clone(), stage: Stage::Joining, code: String::new(), with: vec![] }); // (at once, not when it's answered)
         self.send(Cmd::Join(board));
     }
     fn set_hush(&mut self, m: bool, d: bool, what: &'static str) {
         self.hushed = (m, d);
+        // (At once: the engine may be busy reaching another server.)
+        audio::MUTED.store(m, Relaxed);
+        audio::DEAF.store(d, Relaxed);
         self.send(Cmd::Mute(m, d));
         if self.call.is_some() { self.sound(what); }
         self.dirty = true;
@@ -120,7 +128,7 @@ impl App {
             "mute" => self.set_hush(!m, d, if m { "unmute" } else { "mute" }),
             // Deafening mutes as well, and undeafening unmutes.
             "deafen" => self.set_hush(!d, !d, if d { "undeafen" } else { "deafen" }),
-            "call-end" => self.send(Cmd::Leave),
+            "call-end" => { audio::GONE.store(true, Relaxed); self.send(Cmd::Leave); }
             "call-noise" => { let on = self.own("audio", "noiseSuppression", 1) != 0; self.prefs.at("audio").set("noiseSuppression", !on); self.save_prefs(); }
             "call-who" => if let Some(c) = self.call.clone() {
                 let mut v = vec![head("End-to-end encrypted")];
@@ -178,7 +186,7 @@ impl App {
                 ("toggle_deafen", true) => { self.call_do("deafen"); }
                 ("toggle_noise", true) => { self.call_do("call-noise"); }
                 ("toggle_input_mode", true) => { let on = audio::push_to_talk(); self.prefs.at("audio").set("ptt", !on); self.save_prefs(); self.toast(if on { "Voice activity" } else { "Push to talk" }); }
-                ("disconnect_voice", true) => if self.call.is_some() { self.send(Cmd::Leave); },
+                ("disconnect_voice", true) => if self.call.is_some() { self.call_do("call-end"); },
                 _ => {}
             }
         }

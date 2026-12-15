@@ -36,8 +36,11 @@ pub static MUTED: AtomicBool = AtomicBool::new(false);
 pub static DEAF: AtomicBool = AtomicBool::new(false);
 pub static TALK: AtomicBool = AtomicBool::new(false);
 pub static HUSH: AtomicBool = AtomicBool::new(false);
+/// You've hung up: nothing more is sent or heard, even if the rest of it
+/// takes a moment.
+pub static GONE: AtomicBool = AtomicBool::new(false);
 /// Whether what the microphone hears may be sent at all just now.
-pub fn gate() -> bool { !MUTED.load(Relaxed) && !HUSH.load(Relaxed) && (!push_to_talk() || TALK.load(Relaxed)) }
+pub fn gate() -> bool { !GONE.load(Relaxed) && !MUTED.load(Relaxed) && !HUSH.load(Relaxed) && (!push_to_talk() || TALK.load(Relaxed)) }
 
 /// For the settings page: how loud the microphone is and where speech
 /// starts (dB), and whether it counts as speech.
@@ -220,7 +223,7 @@ impl Mixer {
     pub fn next(&mut self) -> [i16; FRAME * 2] { self.at(Instant::now()) }
     fn at(&mut self, now: Instant) -> [i16; FRAME * 2] {
         let s = SET.read().unwrap().clone();
-        let deaf = DEAF.load(Relaxed);
+        let deaf = DEAF.load(Relaxed) || GONE.load(Relaxed);
         let mut mix = [0f64; FRAME * 2];
         for (who, v) in &mut self.voices {
             let mut play = true;

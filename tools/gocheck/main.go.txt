@@ -44,7 +44,18 @@ func call() {
 	}
 }
 
+// A member list made by Rust, worked out by roster.go.
+func list() {
+	in := bufio.NewScanner(os.Stdin); in.Buffer(nil, 1<<24); in.Scan(); var m struct { Entries []RosterEntry; Head, Reject, By string; Members int; Waiting RosterEntry }
+	if err := json.Unmarshal(in.Bytes(), &m); err != nil { fmt.Println("FAILED: list:", err); os.Exit(1) }
+	r, err := BuildRoster(m.Entries); if err != nil || len(r.Rejected) > 0 || r.Head != m.Head || len(r.Members) != m.Members { fmt.Println("FAILED: Go doesn't agree with a list made here:", err, r); os.Exit(1) }
+	c := r.Consider(m.Waiting); no := rejecters(m.Waiting.Body, []RosterSig{{Key: m.By, Sig: m.Reject}})
+	if c.Ready || !strings.HasPrefix(c.Problem, "needs ") || !no[m.By] || !r.TurnedDown(no) { fmt.Println("FAILED: Go doesn't agree on a waiting change:", c, no); os.Exit(1) }
+	fmt.Println("go works out a member list made here the same, and takes a rejection")
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "list" { list(); return }
 	if len(os.Args) > 1 && os.Args[1] == "call" { call(); return }
 	if len(os.Args) > 1 && os.Args[1] == "lane" { lane(); return }
 	if len(os.Args) > 1 && os.Args[1] == "bot" { bot(); return }

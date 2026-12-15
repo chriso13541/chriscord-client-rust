@@ -30,7 +30,7 @@ pub struct Settings {
 }
 
 /// A row or block further down the page: where it is and how wide.
-struct Pen { x: f64, y: f64, w: f64 }
+pub struct Pen { pub x: f64, pub y: f64, pub w: f64 }
 
 fn act(what: &'static str, arg: impl Into<String>) -> Act { Act::Do(what, arg.into()) }
 fn ago(t: i64) -> String { match crate::util::now() - t { s if s < 60 => "just now".into(), s if s < 3600 => format!("{} min ago", s / 60), s if s < 86400 => format!("{} h ago", s / 3600), s if s < 172800 => "yesterday".into(), s => format!("{} days ago", s / 86400) } }
@@ -169,11 +169,11 @@ impl App {
     }
     fn h2(&mut self, p: &mut Pen, t: &str) { self.g.text(t, p.x, p.y, st(20.8, 700), strong()); p.y += 46.0; }
     fn sub(&mut self, p: &mut Pen, t: &str) { p.y += 28.0; self.g.rect(r(p.x, p.y, p.w, 1.0), line()); self.g.text(t, p.x, p.y + 18.0, st(16.0, 700), strong()); p.y += 48.0; }
-    fn tag(&mut self, p: &mut Pen, t: &str) { self.g.text(&t.to_uppercase(), p.x, p.y, st(12.48, 700).spacing(0.25).max(p.w), muted()); p.y += 22.0; }
+    pub fn tag(&mut self, p: &mut Pen, t: &str) { self.g.text(&t.to_uppercase(), p.x, p.y, st(12.48, 700).spacing(0.25).max(p.w), muted()); p.y += 22.0; }
     fn say(&mut self, p: &mut Pen, t: &str) { self.words(p, t, 12.8, muted()) }
-    fn words(&mut self, p: &mut Pen, t: &str, size: f64, c: Col) { if t.is_empty() { return; } let l = self.g.layout(t, st(size, 400).wrap(p.w, size * 1.5), &[]); self.g.draw(&l, p.x, p.y, c); p.y += l.h; }
+    pub fn words(&mut self, p: &mut Pen, t: &str, size: f64, c: Col) { if t.is_empty() { return; } let l = self.g.layout(t, st(size, 400).wrap(p.w, size * 1.5), &[]); self.g.draw(&l, p.x, p.y, c); p.y += l.h; }
     /// A grey button; gives its width.
-    fn grey(&mut self, x: f64, y: f64, t: &str, icon: &str, a: Act, on: bool) -> f64 {
+    pub fn grey(&mut self, x: f64, y: f64, t: &str, icon: &str, a: Act, on: bool) -> f64 {
         let l = self.g.layout(t, st(13.6, 400), &[]);
         let iw = if icon.is_empty() { 0.0 } else { 22.0 };
         let b = r(x, y, l.w + iw + 34.0, 34.0);
@@ -186,7 +186,7 @@ impl App {
         b.w
     }
     /// A coloured button; gives its width.
-    fn main_button(&mut self, x: f64, y: f64, t: &str, a: Act, on: bool, c: Col) -> f64 {
+    pub fn main_button(&mut self, x: f64, y: f64, t: &str, a: Act, on: bool, c: Col) -> f64 {
         let w = self.g.layout(t, st(13.6, 600), &[]).w + 32.0;
         let b = r(x, y, w, 31.0);
         if on { self.button(t, b, 13.6, c, if c == bg3() { ink() } else { WHITE }, a); } else { self.g.round(b, 6.0, fade(c, 0.45)); self.g.centre(t, b, st(13.6, 600), fade(WHITE, 0.6)); }

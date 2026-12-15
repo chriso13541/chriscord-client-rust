@@ -66,6 +66,8 @@ impl App {
         self.g.textc("Log out", lo.x + 31.0, y, st(13.28, 400), muted());
         self.hit(lo, Act::LogOut, Cursor::Hand, "");
         self.tool("settings", r(lo.right() + 8.0, lo.y, 28.0, 26.0), 17.0, muted(), Act::Settings("profile"), "Settings");
+        // Still in a call on one of them.
+        if self.call.is_some() { let b = r(a.x + 16.0, a.bottom() - 68.0, 300.0, 52.0); self.g.round(b, 10.0, bg2()); self.g.border(b, 10.0, 1.0, line()); self.call_bar(b); }
     }
 
     /// A server's picture (as it was when you were last there), or its initial.
@@ -104,6 +106,8 @@ impl App {
             Dialog::Token { title, text, token, link, saved, ok } => return self.paint_token(title, text, token, link, saved, *ok, a),
             Dialog::Text(name, t) => return self.paint_text(name, t, a),
             Dialog::Custom => return self.paint_custom(a),
+            Dialog::List => return self.paint_list(a),
+            Dialog::Invite => return self.paint_invite(a),
             Dialog::Picture(k) => return self.paint_view(k, a),
             _ => {}
         }

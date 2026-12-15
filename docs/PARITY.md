@@ -44,6 +44,11 @@
   you; push to talk and the other keybinds from any window; a mic test; getting the call back
   after a drop; the code to compare. Keybinds don't work on macOS, and on Wayland only while an
   XWayland window (this one, say) is in front
+- Staying in a call while another server's on screen (or the server list): its connection is kept,
+  the bar says where the call is and goes back to it, and what was said there meanwhile is kept
+- The signed member list: setting one up, approving, proposing and turning down changes, where the
+  server and the list disagree, managers, how many approvals it takes, quantum-safe signatures only,
+  trusting one that was started over, its history; invite links, signed into it
 - Right-click menus, and what they lead to: pinning, nicknames, kicking and banning, channels and
   categories, server mute, deafen and moving people, emoji, several files as one .zip, auto-join
 - Settings, all eleven pages. Themes, background pictures and servers' own themes; spell
@@ -53,11 +58,8 @@
 ## Not yet
 
 - **Camera and screen sharing**, yours or other people's. Their settings are there and saved
-- Staying in a call while you look at another server: switching servers leaves it
 - Video and audio playing in chat (they're files to save for now)
-- In the server's card: making invite links, server settings, the member list, managing bots,
-  and checking its version against the official ones
-- Making invite links, accepting a member list that was started over, approving changes to one
+- In the server's card: server settings, managing bots, and checking its version against the official ones
 - Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one
 - Searching the Go client's copy of the history: this client asks the server each time
@@ -73,7 +75,7 @@ For those, use the Go client; it's the same account and the same folder.
 1. Screen sharing and camera. Video wants the graphics card where there is one: `wgpu` for the
    video tiles alone, with the CPU as the fallback. Capturing the screen and encoding it
    don't go through whatever draws the window, so this doesn't need GPUI either.
-2. Invites and the member list's approvals, so a server can be run from here.
+2. Server settings, roles and emoji, so a server can be run from here entirely.
 
 ## Why it draws by itself, and not with GPUI
 

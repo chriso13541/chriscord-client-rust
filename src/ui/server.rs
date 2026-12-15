@@ -107,6 +107,19 @@ impl App {
             self.g.textc(&format!("Owned by {who}"), bx + 18.0, cy + 8.0, st(12.8, 400).max(w - 18.0), muted());
             cy += 30.0;
         }
+        for (t, ic, what) in [("Invite people", "person_add", "list-invite"), ("Member list", "verified_user", "list-open")] {
+            if what == "list-invite" && !self.can(super::menu::perm::INVITE) { continue; }
+            let b = r(bx, cy, w, 34.0);
+            let todo = what == "list-open" && (self.x.list.page.yours > 0 || self.x.list.page.state == "none" || !self.warning.is_empty());
+            self.g.round(b, 6.0, if self.hot(b) { bg3() } else { bg1() });
+            self.g.border(b, 6.0, 1.0, line());
+            self.g.icon(ic, b.x + 11.0, b.mid().1 - 8.0, 16.0, if todo { YELLOW } else { ink() });
+            self.g.textc(t, b.x + 36.0, b.mid().1, st(13.6, 600), ink());
+            if todo { self.g.circle(b.right() - 16.0, b.mid().1, 4.0, YELLOW); }
+            self.hit(b, Act::Do(what, String::new()), Cursor::Hand, "");
+            cy += 41.0;
+        }
+        cy += 7.0;
         label(self, "SERVER VERSION", &mut cy);
         let b = info.get("build");
         let (commit, ours) = (b.s("commit"), b.s("name") == "chriscord-server");

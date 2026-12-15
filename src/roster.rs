@@ -7,10 +7,11 @@
 //! original check for check. Change the two together.
 
 use crate::crypto::{ed25519_verify, sha256};
+use crate::account::Identity;
 use crate::json::Json;
 use crate::pins::Pins;
 use crate::util::{hex, unhex, unhex_n};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 pub const RULES: i64 = 3;
 pub const RULES_HEADS: i64 = 2;
@@ -24,26 +25,64 @@ pub struct Sig { pub key: String, pub sig: String, pub pq: String, pub pqk: Stri
 #[derive(Clone, Debug, Default)]
 pub struct Entry { pub seq: i64, pub body: String, pub sigs: Vec<Sig> }
 
+impl Sig {
+    fn from_json(s: &Json) -> Sig { Sig { key: s.s("key"), sig: s.s("sig"), pq: s.s("pq"), pqk: s.s("pqk"), pqb: s.s("pqb") } }
+    pub fn to_json(&self) -> Json { crate::jobj! { "key": &self.key, "sig": &self.sig, "pq": &self.pq, "pqk": &self.pqk, "pqb": &self.pqb } }
+}
+/// The start of a change: what every one has.
+pub fn new_op(list: &str, me: &Identity, op: &str) -> Json {
+    let mut j = crate::jobj! { "v": 1i64, "id": hex(&crate::crypto::random_n::<16>()), "at": crate::util::now(), "by": &me.id, "op": op };
+    if !list.is_empty() { j.set("roster", list); }
+    j
+}
+
+/// A change waiting for approvals, and who's turned it down.
+#[derive(Clone, Debug, Default)]
+pub struct Proposal { pub entry: Entry, pub rejects: Vec<Sig> }
+/// What's signed to turn a change down: never the same as approving it.
+fn reject_message(body: &str) -> Vec<u8> { [b"chriscord-roster-reject-v1\0", body.as_bytes()].concat() }
+impl Proposal {
+    pub fn from_json(j: &Json) -> Proposal { Proposal { entry: Entry::from_json(j), rejects: j.get("rejects").arr().iter().map(Sig::from_json).collect() } }
+    pub fn reject(body: &str, me: &Identity) -> Sig { Sig { key: me.id.clone(), sig: me.sign(&reject_message(body)), ..Default::default() } }
+    /// Everyone whose rejection holds up.
+    pub fn rejecters(&self) -> BTreeSet<String> {
+        if self.rejects.len() > 64 { return BTreeSet::new(); }
+        let m = reject_message(&self.entry.body);
+        self.rejects.iter().filter_map(|s| { let k = s.key.to_lowercase(); ed25519_verify(&unhex(&k)?, &m, &unhex(&s.sig)?).then_some(k) }).collect()
+    }
+}
+/// What a change would do, and whether it can yet.
+pub struct Trial { pub op: Op, pub approvals: i64, pub needed: i64, /** It'd go through now. */ pub ready: bool, pub problem: String }
+impl Trial {
+    /// It can't go through whoever approves it: the list has moved on.
+    pub fn stuck(&self) -> bool { !self.ready && !self.problem.starts_with("needs ") }
+}
+
 impl Entry {
     pub fn from_json(j: &Json) -> Entry {
-        Entry { seq: j.i("seq"), body: j.s("body"), sigs: j.get("sigs").arr().iter().map(|s| Sig { key: s.s("key"), sig: s.s("sig"), pq: s.s("pq"), pqk: s.s("pqk"), pqb: s.s("pqb") }).collect() }
+        Entry { seq: j.i("seq"), body: j.s("body"), sigs: j.get("sigs").arr().iter().map(Sig::from_json).collect() }
     }
     fn message(&self) -> Vec<u8> { [b"chriscord-roster-v1\0", self.body.as_bytes()].concat() }
     /// Joining a list with an invite's secret: signed by you, and by the
     /// invite (its secret's a key like an account's).
-    pub fn join(list: &str, invite: &crate::account::Identity, me: &crate::account::Identity, name: &str) -> Entry {
-        let op = crate::jobj! { "v": 1i64, "roster": list, "id": crate::util::hex(&crate::crypto::random_n::<16>()), "at": crate::util::now(), "by": &me.id, "op": "join", "key": &invite.id, "name": name };
-        let mut e = Entry { body: op.to_string(), ..Default::default() };
-        let m = e.message();
-        for i in [me, invite] {
-            let ed = crate::util::unhex(&i.id).unwrap_or_default();
-            e.sigs.push(Sig { key: i.id.clone(), sig: i.sign(&m), pq: crate::pins::dsa_sign(i, &m), pqk: crate::util::b64(&i.dsa.pk), pqb: i.sign(&crate::pins::bind_message(&ed, &i.dsa.pk)) });
-        }
+    pub fn join(list: &str, invite: &Identity, me: &Identity, name: &str) -> Entry {
+        let mut op = new_op(list, me, "join");
+        op.set("key", &invite.id).set("name", name);
+        let mut e = Entry::new(&op, me);
+        e.sign(invite);
         e
     }
-    pub fn to_json(&self) -> Json { crate::jobj! { "body": &self.body, "sigs": self.sigs.iter().map(|s| crate::jobj! { "key": &s.key, "sig": &s.sig, "pq": &s.pq, "pqk": &s.pqk, "pqb": &s.pqb }).collect::<Vec<_>>() } }
+    /// A change, signed by whoever proposes it.
+    pub fn new(op: &Json, me: &Identity) -> Entry { let mut e = Entry { body: op.to_string(), ..Default::default() }; e.sign(me); e }
+    /// Adds someone's signature (once).
+    pub fn sign(&mut self, i: &Identity) {
+        if self.sigs.iter().any(|s| s.key == i.id) { return; }
+        let (m, ed) = (self.message(), unhex(&i.id).unwrap_or_default());
+        self.sigs.push(Sig { key: i.id.clone(), sig: i.sign(&m), pq: crate::pins::dsa_sign(i, &m), pqk: crate::util::b64(&i.dsa.pk), pqb: i.sign(&crate::pins::bind_message(&ed, &i.dsa.pk)) });
+    }
+    pub fn to_json(&self) -> Json { crate::jobj! { "body": &self.body, "sigs": self.sigs.iter().map(Sig::to_json).collect::<Vec<_>>() } }
     /// The keys whose Ed25519 signatures hold up.
-    fn signers(&self) -> BTreeSet<String> {
+    pub fn signers(&self) -> BTreeSet<String> {
         if self.sigs.len() > 64 { return BTreeSet::new(); }
         let msg = self.message();
         self.sigs.iter().filter_map(|s| {
@@ -55,7 +94,7 @@ impl Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct Policy { approvers: String, need: String, n: i64 }
+pub struct Policy { pub approvers: String, pub need: String, pub n: i64 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Member { pub key: String, pub kind: String, pub name: String }
@@ -63,13 +102,13 @@ pub struct Member { pub key: String, pub kind: String, pub name: String }
 /// One change, read from a signed body.
 #[derive(Clone, Debug, Default)]
 pub struct Op {
-    v: i64, roster: String, id: String, pub at: i64, pub by: String, pub op: String,
-    pub key: String, kind: String, name: String, boards: Vec<String>, pub board: String, pub all: Option<bool>,
-    add: Vec<String>, pub remove: Vec<String>, on: Option<bool>, policy: Option<Policy>, invite: Option<Invite>,
-    members: Vec<Member>, managers: Vec<String>, access: Vec<(String, bool, Vec<String>)>, note: String,
+    v: i64, roster: String, pub id: String, pub at: i64, pub by: String, pub op: String,
+    pub key: String, pub kind: String, pub name: String, pub boards: Vec<String>, pub board: String, pub all: Option<bool>,
+    pub add: Vec<String>, pub remove: Vec<String>, pub on: Option<bool>, pub policy: Option<Policy>, pub invite: Option<Invite>,
+    members: Vec<Member>, managers: Vec<String>, access: Vec<(String, bool, Vec<String>)>, pub note: String,
 }
 #[derive(Clone, Debug, Default)]
-struct Invite { key: String, uses: i64, expires: i64, boards: Vec<String>, used: i64, revoked: bool }
+pub struct Invite { key: String, pub uses: i64, pub expires: i64, pub boards: Vec<String>, used: i64, revoked: bool }
 
 // Reads a body as strictly as Go does with DisallowUnknownFields: an unknown
 // field or a wrong type refuses the entry, null leaves the field empty, and
@@ -137,22 +176,27 @@ struct Access { all: bool, readers: HashSet<String> }
 pub struct Roster {
     pub id: String,
     pub owner: String,
-    policy: Policy,
+    pub policy: Policy,
     pub members: BTreeMap<String, Member>,
-    managers: BTreeSet<String>,
+    pub managers: BTreeSet<String>,
     access: BTreeMap<String, Access>,
     invites: HashMap<String, Invite>,
     seen: HashSet<String>,
     pub head: String,
     pub applied: i64,
     pub rejected: i64,
+    /// Which entries those were, and why.
+    pub why: Vec<String>,
+    /// The last changes, newest last, and who signed them.
+    pub changes: VecDeque<(Op, Vec<String>)>,
     pub heads: HashSet<String>,
     pub started_at: i64,
     /// Everyone who has ever been in it (their old messages stay theirs).
     pub ever: HashSet<String>,
     pq_seen: HashSet<String>,
     pq_keys: HashMap<String, String>,
-    strict: bool,
+    /// Quantum-safe signatures only.
+    pub strict: bool,
 }
 
 pub fn prefix(h: &str) -> String { h.chars().take(16).collect() }
@@ -169,14 +213,14 @@ fn valid_policy(p: &Policy) -> R<()> {
 impl Roster {
     /// Whether an invite still lets someone in.
     pub fn invite_usable(&self, key: &str, now: i64) -> bool { self.invites.get(key).is_some_and(|i| !i.revoked && (i.uses == 0 || i.used < i.uses) && (i.expires == 0 || now <= i.expires)) }
-    fn approvers(&self) -> BTreeSet<&String> {
+    pub fn approvers(&self) -> BTreeSet<&String> {
         let mut a = BTreeSet::from([&self.owner]);
         if self.policy.approvers == "managers" { a.extend(&self.managers); }
         a
     }
-    fn needed(&self) -> i64 { match self.policy.need.as_str() { "n" => self.policy.n, "majority" => self.approvers().len() as i64 / 2 + 1, _ => 1 } }
+    pub fn needed(&self) -> i64 { match self.policy.need.as_str() { "n" => self.policy.n, "majority" => self.approvers().len() as i64 / 2 + 1, _ => 1 } }
     fn approvals(&self, s: &BTreeSet<String>) -> i64 { self.approvers().iter().filter(|a| s.contains(**a)).count() as i64 }
-    fn can_manage(&self, k: &String) -> bool { *k == self.owner || self.managers.contains(k) }
+    pub fn can_manage(&self, k: &String) -> bool { *k == self.owner || self.managers.contains(k) }
     fn enough(&self) -> bool { self.needed() <= self.approvers().len() as i64 }
     fn drop_member(&mut self, k: &str) { self.members.remove(k); self.managers.remove(k); self.access.values_mut().for_each(|a| { a.readers.remove(k); }); }
     fn readers(&mut self, b: &str) -> &mut HashSet<String> { &mut self.access.entry(b.into()).or_default().readers }
@@ -185,6 +229,20 @@ impl Roster {
         let (Some(m), Some(a)) = (self.members.get(key), self.access.get(board)) else { return false };
         a.readers.contains(key) || (a.all && m.kind == "member")
     }
+    /// Who a channel's given to by name, and whether it's everyone's (None:
+    /// it isn't on the list).
+    pub fn access(&self, b: &str) -> Option<(bool, BTreeSet<String>)> { self.access.get(b).map(|a| (a.all, a.readers.iter().cloned().collect())) }
+    /// Tries a change on a copy.
+    pub fn consider(&self, x: &Entry, pins: &mut Pins) -> Trial {
+        let op = match Op::read(&x.body) { Ok(o) => o, Err(problem) => return Trial { op: Op::default(), approvals: 0, needed: 0, ready: false, problem } };
+        let signers = self.checked(x, self.strict || op.op == "pqonly", pins).0;
+        let (approvals, needed) = (self.approvals(&signers), self.needed());
+        let r = self.clone().apply(x, pins);
+        Trial { op, approvals, needed, ready: r.is_ok(), problem: r.err().unwrap_or_default() }
+    }
+    /// Whether enough approvers have turned a change down that it can't get
+    /// the approvals it needs.
+    pub fn turned_down(&self, by: &BTreeSet<String>) -> bool { let a = self.approvers(); let n = a.iter().filter(|k| by.contains(**k)).count() as i64; n > 0 && a.len() as i64 - n < self.needed() }
     pub fn boards(&self) -> Vec<String> { self.access.keys().cloned().collect() }
     pub fn open_to_all(&self, b: &str) -> bool { self.access.get(b).is_some_and(|a| a.all) }
 
@@ -198,7 +256,7 @@ impl Roster {
 
     /// Applies an entry, or counts it as one that doesn't hold up.
     pub fn add(&mut self, x: &Entry, pins: &mut Pins) -> bool {
-        match self.apply(x, pins) { Ok(()) => true, Err(w) => { crate::log!("roster: an entry doesn't hold up: {w}"); self.rejected += 1; false } }
+        match self.apply(x, pins) { Ok(()) => true, Err(w) => { crate::log!("roster: an entry doesn't hold up: {w}"); self.rejected += 1; self.why.push(format!("#{}: {w}", self.applied + self.rejected - 1)); false } }
     }
 
     /// Who signed an entry, with the quantum-safe half: whether it counts
@@ -242,6 +300,8 @@ impl Roster {
         self.head = hex(&sha256(&b));
         self.heads.insert(prefix(&self.head));
         self.applied += 1;
+        self.changes.push_back((op.clone(), x.signers().into_iter().collect()));
+        if self.changes.len() > 40 { self.changes.pop_front(); }
     }
 
     fn start(x: &Entry, pins: &mut Pins) -> R<Roster> {
@@ -384,4 +444,33 @@ impl Roster {
         }
         Ok(())
     }
+}
+
+/// `--go-list`: a list with every kind of change made here, for the Go
+/// client's roster.go to work out (tools/gocheck).
+pub fn go_list() {
+    use crate::jobj;
+    let [o, a, b, c] = [(); 4].map(|_| Identity::new("x", crate::crypto::random_n()));
+    let mut pins = Pins::load();
+    let mut start = new_op("", &o, "start");
+    start.set("policy", jobj! { "approvers": "managers", "need": "1" }).set("managers", vec![Json::from(&a.id)]);
+    start.set("members", [(&o, "owner"), (&a, "Zoë")].map(|(i, n)| jobj! { "key": &i.id, "kind": "member", "name": n }).to_vec());
+    start.set("access", vec![jobj! { "board": "b1", "all": true, "readers": Vec::<Json>::new() }, jobj! { "board": "b2", "all": false, "readers": vec![Json::from(&a.id)] }]);
+    let mut es = vec![Entry::new(&start, &o)];
+    let mut r = Roster::build(&es, &mut pins).unwrap();
+    let id = r.id.clone();
+    let mut go = |by: &Identity, j: Json| { let mut op = new_op(&id, by, ""); for (k, v) in j.fields() { op.set(k, v.clone()); } let e = Entry::new(&op, by); assert!(r.add(&e, &mut pins), "{j}"); es.push(e); };
+    go(&a, jobj! { "op": "add", "key": &b.id, "kind": "bot", "name": "b", "boards": vec![Json::from("b1")] });
+    go(&o, jobj! { "op": "access", "board": "b3", "all": false, "add": vec![Json::from(&a.id), Json::from(&b.id)] });
+    go(&a, jobj! { "op": "access", "board": "b3", "remove": vec![Json::from(&b.id)] });
+    go(&o, jobj! { "op": "invite", "invite": jobj! { "key": &c.id, "uses": 1i64, "expires": crate::util::now() + 99 } });
+    go(&o, jobj! { "op": "add", "key": &c.id, "kind": "member", "name": "c" });
+    go(&o, jobj! { "op": "manager", "key": &c.id, "on": true });
+    go(&a, jobj! { "op": "remove", "key": &b.id });
+    go(&a, jobj! { "op": "policy", "policy": jobj! { "approvers": "managers", "need": "n", "n": 3i64 } });
+    let mut op = new_op(&id, &o, "add");
+    op.set("key", &b.id).set("kind", "member");
+    let plain = |e: &Entry| jobj! { "body": &e.body, "sigs": e.sigs.iter().map(|s| jobj! { "key": &s.key, "sig": &s.sig }).collect::<Vec<_>>() };
+    let w = Entry::new(&op, &o);
+    println!("{}", jobj! { "entries": es.iter().map(plain).collect::<Vec<_>>(), "head": &r.head, "members": r.members.len(), "waiting": plain(&w), "reject": Proposal::reject(&w.body, &a).sig, "by": &a.id });
 }

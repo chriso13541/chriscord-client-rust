@@ -23,7 +23,9 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod list;
 mod voice;
+pub use list::Page;
 pub use crate::call::crypt::With;
 pub use voice::{Calls, Now, Stage};
 
@@ -112,6 +114,11 @@ pub enum Cmd {
     Mute(bool, bool),
     Devices(String, String),
     MicTest(bool),
+    /// The signed member list: look again, or do something about it
+    /// (answered with Ev::Answer "list", with what it was as the note).
+    Look,
+    Viewed(u64, Json),
+    List(&'static str, Json),
     Call(u64, crate::call::Ev),
 }
 
@@ -137,12 +144,13 @@ pub enum Ev {
     People(People),
     Typing(String, bool),
     Voice(Calls),
+    List(Box<Page>),
     /// The call you're in, if you are; you're (muted, deafened); someone
     /// started or stopped talking; a moderator moved you.
     Call(Option<Now>),
     Mute(bool, bool),
     Speaking(String, bool),
-    Moved { by: String, board: String },
+    Moved { by: String, to: String },
     Sound(&'static str),
     Picture(String, Vec<u8>),
     File(String, Vec<u8>),
@@ -252,7 +260,7 @@ enum ListState { Loading, None, Active, Replaced }
 
 /// The server's signed member list and what this app remembers of it
 /// (roster_app.go).
-struct List { state: ListState, problem: String, r: Option<Roster>, entries: Vec<Entry>, last: i64, pin: Json, forks: HashSet<String>, fetch_bad: bool }
+struct List { state: ListState, problem: String, r: Option<Roster>, entries: Vec<Entry>, last: i64, pin: Json, forks: HashSet<String>, fetch_bad: bool, proposals: Vec<roster::Proposal> }
 
 #[derive(Default, Clone)]
 struct Device { status: String, game: String, since: String, custom: String, emoji: String, custom_at: String, call: bool, mobile: bool }
@@ -291,6 +299,15 @@ struct Live {
     search: Option<Hunt>,
     web: String,
     calls: Calls,
+    /// Channels' names, and whether they're for talking in.
+    names: HashMap<String, (String, bool)>,
+    owner: String,
+    /// What the server says of who sees what, for the member list's page.
+    view: list::View, view_at: Option<Instant>, tidied: HashSet<String>, want_strict: bool,
+    /// Whether the server carries ML-DSA signatures.
+    pq: bool,
+    /// What came while another server was on screen.
+    missed: Vec<Json>,
 }
 
 /// A search under way.
@@ -316,6 +333,11 @@ pub struct Core {
     /// People whose key has changed while this has been running.
     changed: HashSet<(String, String)>,
     voice: voice::Voice,
+    /// The call's server, while another one's on screen. Whatever it needs
+    /// is done with the two swapped (`behind`), and the window only hears of
+    /// it what's about the call.
+    away: Option<Live>,
+    behind: bool,
 }
 
 /// An invite link, taken apart: https://server/invite/CODE, and after a "#"
@@ -350,7 +372,7 @@ fn invite_links() {
 
 pub fn start(ui: Box<dyn Fn(Ev) + Send>) -> Sender<Cmd> {
     let (tx, rx) = channel();
-    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new(), voice: Default::default() };
+    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new(), voice: Default::default(), away: None, behind: false };
     std::thread::Builder::new().name("core".into()).spawn(move || core.run()).expect("no thread");
     tx
 }
@@ -360,8 +382,68 @@ const BROKEN: &str = "🔒 This message couldn’t be decrypted";
 const NO_KEY: &str = "couldn't encrypt the message: ";
 
 impl Core {
-    fn ui(&self, e: Ev) { (self.ui)(e) }
+    fn ui(&self, e: Ev) { if !self.behind || matches!(e, Ev::Call(_) | Ev::Mute(..) | Ev::Sound(_) | Ev::Toast(_) | Ev::Moved { .. }) { (self.ui)(e) } }
     fn accounts(&self) { self.ui(Ev::Accounts { list: account::list(), active: account::active() }) }
+
+    // ── Two servers ──────────────────────────────────────────────────────────
+
+    /// Does something as the call's server, which is off screen.
+    fn behind<T>(&mut self, f: impl FnOnce(&mut Core) -> T) -> T {
+        self.swap(true);
+        let r = f(self);
+        if self.live.is_none() && self.voice.in_one() {
+            self.hang_up(false);
+            self.ui(Ev::Toast("You were taken off the call's server, so you've left the call".into()));
+        }
+        self.swap(false);
+        if !self.voice.in_one() { self.away = None; } // nothing to stay for
+        r
+    }
+    fn swap(&mut self, behind: bool) {
+        std::mem::swap(&mut self.live, &mut self.away);
+        self.behind = behind;
+        self.pins.server_pq = self.live.as_ref().is_some_and(|l| l.pq);
+    }
+    /// Does something as whichever server the call's on.
+    fn on_call(&mut self, f: impl FnOnce(&mut Core)) { if self.away.is_some() { self.behind(f) } else { f(self) } }
+    /// Whether the call, if there is one, is on the server being dealt with.
+    fn call_is_here(&self) -> bool { self.behind || self.away.is_none() }
+
+    /// Another server's been picked: the one with the call is kept, off
+    /// screen. False if it's the call's own server, which is simply shown
+    /// again.
+    fn step_away(&mut self, to: &str) -> bool {
+        let same = |l: &Live| net::host_port(&net::normalise(&l.domain)).eq_ignore_ascii_case(&net::host_port(&net::normalise(to)));
+        if self.away.as_ref().is_some_and(same) { self.come_back(); return false; }
+        if self.away.is_none() && self.voice.in_one() {
+            if self.live.as_ref().is_some_and(same) { self.hang_up(true); } else { self.away = self.live.take(); }
+        }
+        true
+    }
+    /// Shows the call's server again. It's been connected all along: there's
+    /// no signing in, only what wasn't kept up with to fetch.
+    fn come_back(&mut self) {
+        self.live = self.away.take();
+        let Some(l) = &mut self.live else { return };
+        self.pins.server_pq = l.pq;
+        l.cur.clear();
+        let (domain, me, off, missed) = (l.domain.clone(), l.me.clone(), l.ws.is_none(), std::mem::take(&mut l.missed));
+        let info = l.http.get("/api/info").unwrap_or_default();
+        l.plugins_at = Some(Instant::now() + Duration::from_millis(200));
+        let name = account::servers().into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(domain.clone());
+        self.ui(Ev::Connected { domain, name, me });
+        self.ui(Ev::Info(info));
+        self.rooms();
+        self.emojis();
+        self.stickers();
+        self.show_people();
+        let l = self.live.as_ref().unwrap();
+        self.ui(Ev::Voice(l.calls.clone()));
+        if l.list.state == ListState::Replaced { self.ui(Ev::Warning(capital(&l.list.problem))); }
+        self.call_shown_again();
+        for j in missed { self.message(&j); }
+        if off { self.ui(Ev::Dropped); }
+    }
 
     fn run(&mut self) {
         self.accounts();
@@ -371,7 +453,7 @@ impl Core {
             Err(_) => {}
         } }
         loop {
-            let live = self.live.as_ref().and_then(|l| [l.share_at, l.list_at, l.people_at, l.back_at, l.plugins_at, Some(l.tick_at), Some(l.presence_at)].into_iter().flatten().min());
+            let live = [&self.live, &self.away].into_iter().flatten().flat_map(|l| [l.share_at, l.list_at, l.people_at, l.back_at, l.plugins_at, l.view_at, Some(l.tick_at), Some(l.presence_at)]).flatten().min();
             let wait = [live, self.sync_at, self.queue.front().map(|q| q.until), self.call_due()].into_iter().flatten().min().map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
             match self.rx.recv_timeout(wait) {
                 Ok(c) => self.cmd(c),
@@ -414,7 +496,7 @@ impl Core {
                 self.ui(Ev::Synced(r));
             }
             Cmd::LogOut => {
-                self.hang_up(true);
+                self.on_call(|s| s.hang_up(true));
                 if let Some(id) = &self.id { remember::forget(&id.id[..16]); }
                 self.live = None; self.id = None; self.sync_at = None; self.queue.clear();
                 self.ui(Ev::LoggedOut); self.accounts();
@@ -427,13 +509,13 @@ impl Core {
             }
             Cmd::Previewed(tag, p) => { if let Some(q) = self.queue.iter_mut().find(|q| q.tag == tag) { q.preview = Some(p); } self.flush(); }
             Cmd::Connect { domain, key } => {
-                self.hang_up(true);
-                self.ui(Ev::Connecting(domain.clone()));
                 let inv = invite(&domain);
+                if !self.step_away(inv.as_ref().map_or(&domain, |i| &i.base)) { return; }
+                self.ui(Ev::Connecting(domain.clone()));
                 let r = match &inv { Some(i) => { tls::expect(&i.base, &i.cert); self.connect(&i.base, "", &i.code) } None => self.connect(&domain, &key, "") };
                 match r { Err(e) => self.ui(Ev::ConnectFailed(e.msg)), Ok(()) => if let Some(i) = inv.filter(|i| !i.secret.is_empty()) { self.join_list(i.secret) } }
             }
-            Cmd::Disconnect => { self.hang_up(true); self.live = None; self.ui(Ev::Left); self.ui(Ev::Servers(account::servers())); }
+            Cmd::Disconnect => { if self.in_call() && self.away.is_none() { self.away = self.live.take(); } self.live = None; self.ui(Ev::Left); self.ui(Ev::Servers(account::servers())); }
             Cmd::RemoveServer(d) => { account::remove_server(&d); self.ui(Ev::Servers(account::servers())); self.cmd(Cmd::Sync); }
             Cmd::Game(g) => {
                 self.game = (g, util::rfc3339(util::now()));
@@ -466,13 +548,17 @@ impl Core {
                 std::thread::spawn(move || emit(Ev::Answer { what: "online", note: what.into(), got: cloud::go(&id, what, &a) }));
             },
             Cmd::Join(b) => if let Err(e) = self.join(&b) { self.ui(Ev::Toast(capital(&e))); },
-            Cmd::Leave => self.hang_up(true),
-            Cmd::Mute(m, d) => self.mute(m, d),
+            Cmd::Leave => self.on_call(|s| s.hang_up(true)),
+            Cmd::Mute(m, d) => self.on_call(|s| s.mute(m, d)),
             Cmd::Devices(m, s) => self.sound_devices(m, s),
             Cmd::MicTest(on) => self.mic_test(on),
-            Cmd::Call(no, e) => self.call_event(no, e),
+            Cmd::Call(no, e) => self.on_call(|s| s.call_event(no, e)),
+            Cmd::Look => { self.refresh_list(); self.look(); }
+            Cmd::Viewed(no, j) => self.view_came(no, &j),
+            Cmd::List(what, a) => { let got = self.list_do(what, &a).map_err(|e| capital(&e)); self.ui(Ev::Answer { what: "list", note: what.into(), got }); self.look(); }
             Cmd::Presence(p) => { self.presence = p; if let Some(l) = &mut self.live { l.presence_at = Instant::now() + Duration::from_millis(500 + crypto::random_n::<1>()[0] as u64 * 8); } }
             Cmd::Ws(no, ev) => {
+                if self.away.as_ref().is_some_and(|l| l.no == no) { return self.behind(|s| match ev { ws::Event::Text(t) => if let Some(j) = Json::parse(&t) { s.message(&j) }, ws::Event::Closed => s.dropped() }); }
                 if self.live.as_ref().is_none_or(|l| l.no != no) { return; } // a server switched away from
                 match ev {
                     ws::Event::Text(t) => if let Some(j) = Json::parse(&t) { self.message(&j) },
@@ -520,7 +606,7 @@ impl Core {
     /// Timers that have come due.
     fn due(&mut self) {
         self.flush();
-        self.call_timers();
+        self.on_call(Core::call_timers);
         if !self.syncing && self.sync_at.is_some_and(|t| t <= Instant::now()) {
             self.sync_at = None;
             if let Some(id) = &self.id {
@@ -529,12 +615,16 @@ impl Core {
                 std::thread::spawn(move || { let _ = tx.send(Cmd::Synced(cloud::sync(&id))); });
             }
         }
+        self.live_due();
+        if self.away.is_some() { self.behind(Core::live_due); }
+    }
+    fn live_due(&mut self) {
         let Some(l) = &mut self.live else { return };
         let t = Instant::now();
         let hit = |x: &mut Option<Instant>| x.is_some_and(|a| a <= t).then(|| *x = None).is_some();
         if hit(&mut l.back_at) { return self.reconnect(); }
         if l.ws.is_none() { l.tick_at = t + Duration::from_secs(60); l.presence_at = l.tick_at; (l.share_at, l.list_at) = (None, None); return; }
-        let (share, list, people, plugins) = (hit(&mut l.share_at), hit(&mut l.list_at), hit(&mut l.people_at), hit(&mut l.plugins_at));
+        let (share, list, people, plugins, view) = (hit(&mut l.share_at), hit(&mut l.list_at), hit(&mut l.people_at), hit(&mut l.plugins_at), hit(&mut l.view_at));
         let tick = l.tick_at <= t;
         if tick { l.tick_at = t + Duration::from_secs(60); }
         let presence = l.presence_at <= t;
@@ -544,6 +634,7 @@ impl Core {
         if share { self.retry_locked(); }
         if presence { self.publish_presence(); }
         if people { self.show_people(); }
+        if view { self.look(); }
         if plugins { self.plugins(); }
         if tick { let v = self.live.as_mut().map(|l| l.lanes.pings()).unwrap_or_default(); for m in v { let _ = self.send(m); } }
     }
@@ -612,6 +703,7 @@ impl Core {
         let sock = ws::open(&base, &format!("/ws?token={}&status={}", pct(&token), pct(status)), move |e| { let _ = tx.send(Cmd::Ws(no, e)); })?;
 
         self.pins.note_server(&domain, info.b("pq_sigs"));
+        let pq = self.pins.server_pq;
         account::note_server(&domain, key, &name, &me);
         let scope = format!("{domain}|{}", id.id);
         let t = Instant::now();
@@ -620,16 +712,16 @@ impl Core {
         self.next_no += 1;
         let mut lanes = Lanes::new(&domain);
         if let Some(o) = &old { lanes.plugins = o.lanes.plugins.clone(); lanes.plugins.iter_mut().for_each(|p| { p.set("connected", false); }); }
-        let calls = old.as_ref().map(|o| o.calls.clone()).unwrap_or_default();
+        let (calls, names, missed) = old.as_ref().map(|o| (o.calls.clone(), o.names.clone(), o.missed.clone())).unwrap_or_default();
         let (boards, cur, known, files, list) = match old {
             Some(l) => (l.boards, l.cur, l.known, l.files, l.list),
-            None => (HashMap::new(), String::new(), HashMap::new(), HashMap::new(), List { state: ListState::Loading, problem: "checking the member list".into(), r: None, entries: vec![], last: 0, pin: list_pins().get(&scope).clone(), forks: HashSet::new(), fetch_bad: false }),
+            None => (HashMap::new(), String::new(), HashMap::new(), HashMap::new(), List { state: ListState::Loading, problem: "checking the member list".into(), r: None, entries: vec![], last: 0, pin: list_pins().get(&scope).clone(), forks: HashSet::new(), fetch_bad: false, proposals: vec![] }),
         };
         let title = account::servers().into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(name);
         self.live = Some(Live {
             no, domain: domain.clone(), me: me.clone(), fetch: fetcher(&base, &token), upload: uploader(&base, &token, info.i("max_upload_mb").clamp(0, 1 << 30) as u64 * 1024 * 1024), http, ws: Some(sock), sealed_presence, boards, locked: HashMap::new(), tried: HashMap::new(),
             cur, known, files, published: false, list, suspects: vec![], users: Json::Null, devices: HashMap::new(), first_seen: HashMap::new(),
-            share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None, lanes, plugins_at: Some(t + Duration::from_millis(400)), search: None, web: base.clone(), calls,
+            share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None, lanes, plugins_at: Some(t + Duration::from_millis(400)), search: None, web: base.clone(), calls, names, owner: info.s("owner"), view: Default::default(), view_at: None, tidied: HashSet::new(), want_strict: info.b("require_join_v2"), pq, missed,
         });
         self.ui(Ev::Servers(account::servers()));
         self.ui(Ev::Connected { domain, name: title, me });
@@ -703,7 +795,10 @@ impl Core {
             out.push(Room { id: r.s("id"), name: r.s("name"), voice: r.get("room_type").str() == "voice",
                 boards: boards.arr().iter().map(|b| Board { id: b.s("id"), name: b.s("name"), private: b.b("is_private") }).collect() });
         }
+        l.names = out.iter().flat_map(|r: &Room| r.boards.iter().map(|b| (b.id.clone(), (b.name.clone(), r.voice)))).collect();
         self.ui(Ev::Rooms(out));
+        self.show_list();
+        self.look_soon();
     }
 
     fn emojis(&mut self) {
@@ -908,6 +1003,13 @@ impl Core {
     fn message(&mut self, j: &Json) {
         let l = self.live.as_mut().unwrap();
         l.retry = 0;
+        let t = j.get("type").str();
+        if self.behind {
+            // Off screen: only what the call needs, and what keeps the rest
+            // true for when it's back.
+            if t == "message" && l.missed.len() < 300 { l.missed.push(j.clone()); }
+            if !(t.starts_with("voice_") || matches!(t, "roster_changed" | "e2ee_changed" | "users" | "presence" | "presence_gone" | "kicked" | "rooms_updated" | "action_denied" | "pfp_request" | "profile_request")) { return; }
+        }
         let soon = |ms| Some(Instant::now() + Duration::from_millis(ms));
         match j.get("type").str() {
             "message" => { let m = self.open_msg(j.get("data")); self.ui(Ev::Message(m)); self.check_suspects(); }
@@ -927,7 +1029,8 @@ impl Core {
             "message_reaction" => self.ui(Ev::Reaction { id: j.s("id"), emoji: j.s("emoji"), user: j.s("username"), on: j.b("on") }),
             "message_pin" => self.ui(Ev::Pinned(j.s("id"), j.b("pinned"))),
             "typing" => if j.get("username").str() != l.me { self.ui(Ev::Typing(j.s("username"), j.b("typing"))); },
-            "e2ee_changed" => { l.share_at = soon(1500); if l.lanes.plugins.iter().any(|p| p.b("connected") && p.b("lanes") && p.s("enc_key").is_empty()) { l.plugins_at = soon(1000); } }
+            "bots_updated" => self.look_soon(),
+            "e2ee_changed" => { l.share_at = soon(1500); if l.view_at.is_none() { l.view_at = l.list.r.as_ref().and_then(|_| soon(2500)); } if l.lanes.plugins.iter().any(|p| p.b("connected") && p.b("lanes") && p.s("enc_key").is_empty()) { l.plugins_at = soon(1000); } }
             "plugins_updated" => l.plugins_at = soon(100),
             "plugin_lane" | "plugin_lane_gone" => self.on_lane(j),
             "plugin_reply" => self.ui(Ev::Reply(j.s("plugin"), j.s("board_id"), j.s("content"), j.b("error"))),
@@ -944,7 +1047,7 @@ impl Core {
                 self.show_plugins();
             }
             "stickers_updated" => self.stickers(),
-            "roles_updated" | "roles_changed" => { if j.get("type").str() == "roles_updated" { l.share_at = soon(1500); } self.ui(Ev::Answer { what: "roles-changed", note: String::new(), got: Ok(Json::Null) }) }
+            "roles_updated" | "roles_changed" => { if j.get("type").str() == "roles_updated" { l.share_at = soon(1500); } self.look_soon(); self.ui(Ev::Answer { what: "roles-changed", note: String::new(), got: Ok(Json::Null) }) }
             "rooms_updated" => { l.share_at = soon(1500); self.rooms(); }
             "emojis_updated" => self.emojis(),
             "roster_changed" => l.list_at = soon(300),
@@ -954,6 +1057,7 @@ impl Core {
                 let on = |p: &Json| j.get("online").arr().iter().any(|u| u.str() == p.get("username").str());
                 if l.lanes.plugins.iter().any(|p| on(p) != p.b("connected")) { l.plugins_at = soon(500); }
                 l.users = j.clone();
+                if !j.get("owner").str().is_empty() { l.owner = j.s("owner"); }
                 if l.sealed_presence {
                     let t = Instant::now();
                     let online: HashSet<&str> = j.get("online").arr().iter().map(|u| u.str()).collect();
@@ -1355,7 +1459,6 @@ impl Core {
         l.list.pin.set("joins", v);
         self.save_list_pin();
         self.use_invites();
-        self.call_list_changed();
     }
     fn use_invites(&mut self) {
         let (Some(l), Some(me)) = (&mut self.live, &self.id) else { return };
@@ -1378,7 +1481,7 @@ impl Core {
     fn refresh_list(&mut self) {
         let Some(l) = &mut self.live else { return };
         let (mut fresh, mut after, mut id) = (vec![], l.list.last, String::new());
-        let mut old_server = false;
+        let (mut old_server, mut waiting) = (false, vec![]);
         for _ in 0..100 {
             let r = match l.http.get(&format!("/api/roster?after={after}")) {
                 Ok(r) => r,
@@ -1394,11 +1497,15 @@ impl Core {
             }
             fresh.extend(r.get("entries").arr().iter().map(Entry::from_json));
             after = fresh.last().map_or(after, |e: &Entry| e.seq);
+            waiting = r.get("proposals").arr().iter().map(roster::Proposal::from_json).collect();
             if !r.b("more") { break; }
         }
         let _ = id;
         l.list.fetch_bad = false;
+        l.list.proposals = waiting;
+        let before = l.list.r.as_ref().map(|r| r.head.clone());
         self.work_in(fresh, after);
+        let changed = self.live.as_ref().and_then(|l| l.list.r.as_ref()).map(|r| r.head.clone()) != before;
         let l = self.live.as_mut().unwrap();
         if old_server { l.list.problem = "this server is too old for signed member lists — it needs updating before anyone's app shares keys there".into(); }
         l.share_at = Some(Instant::now() + Duration::from_millis(200));
@@ -1406,6 +1513,10 @@ impl Core {
         log!("roster: {state:?}{}{}", if warn.is_empty() { "" } else { ": " }, warn);
         self.ui(Ev::Warning(if state == ListState::Replaced { capital(&warn) } else { String::new() }));
         self.use_invites();
+        // Whoever's off the list mustn't keep the call's key.
+        if changed { self.call_list_changed(); }
+        self.show_list();
+        self.look_soon();
     }
 
     fn work_in(&mut self, fresh: Vec<Entry>, last: i64) {

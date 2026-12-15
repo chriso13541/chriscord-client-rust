@@ -66,6 +66,7 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
     src/cloud.rs     the chriscord.app account: signing in, syncing, changing it
     src/remember.rs  "Keep me signed in": the same saved sign-in as the Go client's
     src/session/voice.rs  calls: joining, who's in them, getting one back after a drop
+    src/session/list.rs   running the signed member list: approvals, invites, starting one
     src/call/        their sound: crypt.rs (keys and sealed frames), rtc.rs (WebRTC, by str0m),
                      audio.rs (volumes, speech detection, smooth playback), codec.rs (Opus and
                      RNNoise), sound.rs (microphone and speakers)
@@ -77,7 +78,8 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
                      (search and pins), profile.rs, server.rs (banner and card),
                      plugins.rs, popups.rs (downloads, stickers,
                      status, the picture viewer), menu.rs, settings.rs, motion.rs (fades and movement),
-                     moving.rs (GIFs), calls.rs (the call bar and who's talking), keys.rs (keybinds)
+                     moving.rs (GIFs), list.rs (the member list and invites),
+                     calls.rs (the call bar and who's talking), keys.rs (keybinds)
 
 `call/crypt.rs`, `roster.rs`, `e2ee.rs`, `pins.rs`, `cloud.rs`, `lanes.rs`, `remember.rs` and `bots.rs` have to stay in step with the Go
 client. Settings the two share are in the Go client's files; ones it keeps inside its web

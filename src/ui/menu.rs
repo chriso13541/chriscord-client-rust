@@ -8,7 +8,7 @@ use crate::jobj;
 /// What your roles on a server let you do.
 pub mod perm {
     pub const SEND: i64 = 1; pub const REACT: i64 = 4; pub const MANAGE: i64 = 8; pub const KICK: i64 = 32; pub const BAN: i64 = 64; pub const PIN: i64 = 128; pub const ADMIN: i64 = 256; pub const EMOJI: i64 = 512;
-    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const CHANNELS: i64 = 1 << 22; pub const CONNECT: i64 = 1 << 4;
+    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const CHANNELS: i64 = 1 << 22; pub const CONNECT: i64 = 1 << 4; pub const INVITE: i64 = 1 << 13;
     pub const ALL: i64 = (1 << 27) - 1;
     /// Before the server has said.
     pub const USUAL: i64 = 1 | 2 | 4 | 16 | 128 | 1 << 11 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 16 | 1 << 17 | 1 << 18 | 1 << 23;
@@ -18,7 +18,7 @@ pub mod perm {
 }
 
 #[derive(Default)]
-pub struct Roles { pub mine: i64, pub version: i64, pub roles: HashMap<String, i64>, pub members: Json }
+pub struct Roles { pub mine: i64, pub version: i64, pub roles: HashMap<String, i64>, /** What each may do. */ pub powers: HashMap<String, i64>, pub members: Json }
 
 #[derive(Clone, PartialEq)]
 enum Kind { Item, Line, Head, /** How loud someone is to you, 0–200. */ Volume(String, i64) }
@@ -52,12 +52,14 @@ fn texty(a: &Att) -> bool { a.size < 1 << 20 && (a.mime.starts_with("text/") || 
 
 impl App {
     pub fn can(&self, p: i64) -> bool { self.roles.mine & p == p }
+    /// Whether someone's roles let them do any of these.
+    pub fn user_can(&self, u: &str, p: i64) -> bool { u == self.people.owner || self.roles.members.get(u).arr().iter().filter_map(|r| self.roles.powers.get(r.str())).any(|x| x & (p | perm::ADMIN) != 0) }
     fn top_role(&self, u: &str) -> i64 { self.roles.members.get(u).arr().iter().filter_map(|r| self.roles.roles.get(r.str())).copied().max().unwrap_or(-1) }
     fn outranks(&self, u: &str) -> bool { u != self.me && u != self.people.owner && self.top_role(&self.me) > self.top_role(u) }
     pub fn got_roles(&mut self, j: &Json) {
         let v = j.i("permissions_version");
         let mine = if j.get("my_permissions").is_null() { perm::USUAL } else { j.i("my_permissions") } | if v < 2 { perm::FREE1 } else if v < 3 { perm::FREE2 } else { 0 };
-        self.roles = Roles { version: v, mine: if mine & perm::ADMIN != 0 { perm::ALL } else { mine }, roles: j.get("roles").arr().iter().map(|r| (r.s("id"), r.i("position"))).collect(), members: j.get("members").clone() };
+        self.roles = Roles { version: v, mine: if mine & perm::ADMIN != 0 { perm::ALL } else { mine }, roles: j.get("roles").arr().iter().map(|r| (r.s("id"), r.i("position"))).collect(), powers: j.get("roles").arr().iter().map(|r| (r.s("id"), r.i("permissions"))).collect(), members: j.get("members").clone() };
     }
     pub fn api(&self, what: &'static str, note: impl Into<String>, method: &'static str, path: String, body: Option<Json>) { self.send(Cmd::Api { what, note: note.into(), method, path, body }); }
 
@@ -343,7 +345,7 @@ impl App {
         let (a, b, c) = (t(self, 0), t(self, 1), t(self, 2));
         let Some(Dialog::Ask(q)) = &mut self.dialog else { return };
         if q.busy { return; }
-        let arg = q.arg.str().to_string();
+        let (arg, q_arg) = (q.arg.str().to_string(), q.arg.clone());
         let what = q.what;
         let seg = crate::util::pct(&arg);
         let who: Vec<Json> = q.roles.iter().filter(|r| r.2).map(|r| r.0.as_str().into()).collect();
@@ -368,6 +370,7 @@ impl App {
             "new-board" => self.api("ask", "", "POST", "/api/manage/boards".into(), access(jobj! { "room_id": arg, "name": a })),
             "edit-board" => self.api("ask", "", "PATCH", format!("/api/manage/boards/{seg}"), access(jobj! { "name": a })),
             "drop-room" | "drop-board" => self.api("ask", "", "DELETE", format!("/api/manage/{}/{seg}", if what == "drop-room" { "rooms" } else { "boards" }), None),
+            w if w.starts_with("list-") => { let a = q_arg; self.list_yes(w, a) }
             _ => self.settings_ask(what, arg),
         }
     }

@@ -125,10 +125,11 @@ fn cli() {
         Ev::Slug(s) => println!("slug {s}"),
         Ev::Voice(v) => { let mut c: Vec<String> = v.channels.iter().map(|(b, u)| format!("{b}={}", u.iter().map(|u| format!("{u}{}{}{}", if v.back_soon.get(b).is_some_and(|r| r.contains(u)) { "?" } else { "" }, if v.mutes.get(u).is_some_and(|m| m.0) { "-" } else { "" }, if v.server.contains_key(u) { "!" } else { "" })).collect::<Vec<_>>().join(","))).collect(); c.sort(); println!("voice {}", c.join(" ")); }
         Ev::Call(None) => println!("call none"),
-        Ev::Call(Some(c)) => println!("call {} {:?} code={} {:?}", c.board, c.stage, c.code.replace(' ', ""), c.with),
+        Ev::Call(Some(c)) => println!("call {} {} on {} {:?} code={} {:?}", c.board, c.channel, c.server, c.stage, c.code.replace(' ', ""), c.with),
         Ev::Speaking(u, on) => println!("speaking {u} {on}"),
         Ev::Mute(m, d) => println!("mute {m} {d}"),
-        Ev::Moved { by, board } => println!("moved {board} by {by}"),
+        Ev::Moved { by, to } => println!("moved {to} by {by}"),
+        Ev::List(p) => println!("list {} {} yours={} waiting={:?} diffs={:?} members={:?} history={:?}", p.state, p.code, p.yours, p.waiting, p.diffs, p.members.iter().map(|m| format!("{}{}{}", m.name, if m.owner { "*" } else if m.manager { "+" } else { "" }, if m.kind == "member" { "" } else { "~" })).collect::<Vec<_>>(), p.history.first()),
         Ev::Sound(s) => println!("sound {s}"),
         Ev::Game(g) => println!("game {g:?}"),
         _ => {}
@@ -181,6 +182,10 @@ fn cli() {
             // audio {"audio": …, "people": …} as the settings have them
             "join" => Cmd::Join(n()),
             "leave" => Cmd::Leave,
+            "disconnect" => Cmd::Disconnect,
+            // list <propose|approve|reject|withdraw|accept|start|invite> <json>
+            "look" => Cmd::Look,
+            "list" => { let w = n(); let w = ["propose", "approve", "reject", "withdraw", "accept", "start", "invite"].into_iter().find(|x| *x == w).unwrap_or("?"); Cmd::List(w, json::Json::parse(a.split_once(' ').map_or("", |x| x.1)).unwrap_or_default()) }
             "mute" => Cmd::Mute(n() == "1", n() == "1"),
             "devices" => Cmd::Devices(n(), n()),
             "mictest" => Cmd::MicTest(n() == "1"),
@@ -197,6 +202,7 @@ fn main() {
         Some("--go-vectors") => go_vectors(),
         Some("--go-lane") => lanes::go_lane(),
         Some("--go-call") => call::crypt::go_call(),
+        Some("--go-list") => roster::go_list(),
         Some("--cli") => cli(),
         Some("--pick-files") => std::process::exit(ui::pick::child(&std::env::args().skip(2).collect::<Vec<_>>())),
         Some("--version") => println!("chriscord-client-rust {}", env!("CARGO_PKG_VERSION")),

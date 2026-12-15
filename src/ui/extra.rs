@@ -24,6 +24,9 @@ pub struct Extra {
     pub shown: HashSet<String>,
     /// What's known of people's keys.
     pub who: HashMap<String, Json>,
+    pub list: list::Chosen,
+    /// The channel you were last in, by server.
+    pub last: HashMap<String, String>,
     pub card_scroll: f64, pub nicking: bool,
     /// When each animation started, and when the next frame is due.
     pub playing: HashMap<String, Instant>, pub frame_at: Option<Instant>,

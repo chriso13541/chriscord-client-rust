@@ -22,11 +22,13 @@ pub struct Calls {
 pub enum Stage { Joining, On, /** Lost, and trying to get it back. */ Back }
 /// The call you're in.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Now { pub board: String, pub stage: Stage, /** Everyone in it should see the same one. */ pub code: String, pub with: Vec<(String, With)> }
+pub struct Now { pub board: String, /** Its name, its server, and that one's name. */ pub channel: String, pub domain: String, pub server: String, pub stage: Stage, /** Everyone in it should see the same one. */ pub code: String, pub with: Vec<(String, With)> }
 
 struct InCall { no: u64, board: String, call: Call, stage: Stage, answered: bool, try_at: Option<Instant>, tries: u32, /** It's worked at least once. */ ever: bool }
 #[derive(Default)]
 pub struct Voice { now: Option<InCall>, muted: bool, deaf: bool, devices: (String, String), test: Option<(Stream, Stream)>, shown: Option<Now> }
+
+impl Voice { pub fn in_one(&self) -> bool { self.now.is_some() } }
 
 /// What's known of people's keys, for the call's encryption.
 struct Known<'a>(&'a mut Core);
@@ -60,21 +62,30 @@ impl Core {
     fn here(&self, board: &str) -> Vec<String> { self.live.as_ref().and_then(|l| l.calls.channels.get(board).cloned()).unwrap_or_default() }
     /// Everyone else in a channel, with those expected back.
     fn there(&self, board: &str) -> HashSet<String> { self.live.as_ref().map(|l| [&l.calls.channels, &l.calls.back_soon].into_iter().filter_map(|c| c.get(board)).flatten().filter(|u| **u != l.me).cloned().collect()).unwrap_or_default() }
-    pub(super) fn in_call(&self) -> bool { self.voice.now.is_some() }
+    pub(super) fn in_call(&self) -> bool { self.voice.now.is_some() && self.call_is_here() }
+    /// The window's forgotten the call along with the server it was showing.
+    pub(super) fn call_shown_again(&mut self) { self.voice.shown = None; self.show_call(); }
     fn show_call(&mut self) {
         let Some(c) = &self.voice.now else { return };
         let (board, stage, crypt) = (c.board.clone(), c.stage, c.call.crypt.clone());
         let (code, with) = crypt.lock().unwrap().state(&Known(self));
-        let n = Some(Now { board, stage, code, with });
+        let Some(l) = &self.live else { return };
+        let server = account::servers().into_iter().find(|s| s.domain == l.domain).map(|s| s.name).unwrap_or(l.domain.clone());
+        let n = Some(Now { channel: l.names.get(&board).map(|n| n.0.clone()).unwrap_or_default(), domain: l.domain.clone(), server, board, stage, code, with });
         if self.voice.shown != n { self.voice.shown = n.clone(); self.ui(Ev::Call(n)); }
     }
 
     pub(super) fn join(&mut self, board: &str) -> Res<()> {
+        if self.away.is_some() && !self.behind { self.behind(|s| s.hang_up(true)); } // one call at a time
+        audio::GONE.store(false, Relaxed);
         let l = self.live.as_ref().filter(|l| l.ws.is_some()).ok_or("not connected")?;
         let me = l.me.clone();
         let id = self.id.as_ref().ok_or("no account unlocked")?.id.clone();
         self.voice.test = None;
-        self.voice.now = None; // (joining another leaves this one, as far as the server goes)
+        // Out of any other first, in so many words: the server keeps the old
+        // channel's connection otherwise, and while it waits on that one
+        // nobody there hears whoever joins next.
+        if self.voice.now.take().is_some() { let _ = self.send(jobj! { "type": "leave_voice" }); }
         self.next_no += 1;
         let (no, tx) = (self.next_no, self.tx.clone());
         let mut call = Call::new(Crypt::new(board, &me, &id), Arc::new(move |e| { let _ = tx.send(Cmd::Call(no, e)); }));
@@ -200,35 +211,40 @@ impl Core {
     }
     /// The connection to the server's back: so is the call.
     pub(super) fn call_again(&mut self) {
+        if !self.call_is_here() { return; }
         if let Some(c) = &mut self.voice.now { c.stage = Stage::Back; self.start_call(true); }
     }
     /// The server's connection has gone.
     pub(super) fn call_lost(&mut self) {
+        if !self.call_is_here() { return; }
         if let Some(c) = &mut self.voice.now { c.stage = Stage::Back; c.try_at = None; c.call.disconnect(); self.show_call(); self.ui(Ev::Sound("error")); }
     }
     /// The signed member list changed: whoever's off it must not keep a key.
-    pub(super) fn call_list_changed(&mut self) { if let Some(c) = &self.voice.now { c.call.crypt.lock().unwrap().rotate(); } }
+    pub(super) fn call_list_changed(&mut self) { if !self.call_is_here() { return; } if let Some(c) = &self.voice.now { c.call.crypt.lock().unwrap().rotate(); } }
     /// A refusal: if it's the call that was refused, there isn't one.
-    pub(super) fn call_denied(&mut self) { if self.voice.now.as_ref().is_some_and(|c| !c.answered && c.stage == Stage::Joining) { let b = self.voice.now.as_ref().unwrap().board.clone(); let me = self.live.as_ref().map(|l| l.me.clone()).unwrap_or_default(); if !self.here(&b).contains(&me) { self.hang_up(true); } } }
+    pub(super) fn call_denied(&mut self) { if !self.call_is_here() { return; } if self.voice.now.as_ref().is_some_and(|c| !c.answered && c.stage == Stage::Joining) { let b = self.voice.now.as_ref().unwrap().board.clone(); let me = self.live.as_ref().map(|l| l.me.clone()).unwrap_or_default(); if !self.here(&b).contains(&me) { self.hang_up(true); } } }
 
     /// Voice messages from the server.
     pub(super) fn voice_message(&mut self, j: &Json) {
+        let here = self.call_is_here();
         let Some(l) = &mut self.live else { return };
         let mine = self.voice.now.as_ref().is_some_and(|c| c.board == j.get("board_id").str());
         let lists = |v: &Json| -> HashMap<String, Vec<String>> { v.fields().iter().map(|(b, u)| (b.clone(), u.arr().iter().map(|x| x.str().into()).collect())).collect() };
-        let net = self.voice.now.as_ref().and_then(|c| c.call.net());
+        // (Signalling on a server that hasn't got the call is about one you're in
+        // on another device.)
+        let net = self.voice.now.as_ref().filter(|_| here).and_then(|c| c.call.net());
         match j.get("type").str() {
             "voice_state" => {
-                let before = self.voice.now.as_ref().map(|c| c.board.clone()).map(|b| self.there(&b)).unwrap_or_default();
+                let before = self.voice.now.as_ref().filter(|_| here).map(|c| c.board.clone()).map(|b| self.there(&b)).unwrap_or_default();
                 let l = self.live.as_mut().unwrap();
-                let was = self.voice.now.as_ref().and_then(|c| l.calls.channels.get(&c.board).cloned()).unwrap_or_default();
+                let was = self.voice.now.as_ref().filter(|_| here).and_then(|c| l.calls.channels.get(&c.board).cloned()).unwrap_or_default();
                 let mut s = Calls { channels: lists(j.get("channels")), back_soon: lists(j.get("reconnecting")), ..Default::default() };
                 for (u, m) in j.get("mute_states").fields() { s.mutes.insert(u.clone(), (m.b("muted"), m.b("deafened"))); }
                 for u in j.get("server_muted").arr() { s.server.entry(u.str().into()).or_default().0 = true; }
                 for u in j.get("server_deafened").arr() { s.server.entry(u.str().into()).or_default().1 = true; }
                 l.calls = s.clone();
                 self.ui(Ev::Voice(s));
-                let Some(c) = &self.voice.now else { return };
+                let Some(c) = self.voice.now.as_ref().filter(|_| here) else { return };
                 let now = self.here(&c.board);
                 // Someone else coming or going (dropping out isn't going, yet).
                 let there = self.there(&c.board);
@@ -241,7 +257,7 @@ impl Core {
             "voice_status_snapshot" => { for m in j.get("statuses").arr() { l.calls.mutes.insert(m.s("username"), (m.b("muted"), m.b("deafened"))); } let s = l.calls.clone(); self.ui(Ev::Voice(s)); }
             "voice_speaking" => if j.get("username").str() != l.me { self.ui(Ev::Speaking(j.s("username"), j.b("speaking"))); },
             "voice_e2ee" => {
-                let Some(c) = &self.voice.now else { return };
+                let Some(c) = self.voice.now.as_ref().filter(|_| here) else { return };
                 let (crypt, board) = (c.call.crypt.clone(), c.board.clone());
                 let out = crypt.lock().unwrap().message(&mut Known(self), j);
                 self.pass(&board, out);
@@ -260,8 +276,10 @@ impl Core {
             "voice_moved" => if self.in_call() && (mine || j.get("board_id").str().is_empty()) { self.hang_up(false); self.ui(Ev::Toast("Your call moved to another device.".into())); },
             "voice_move" => if self.in_call() {
                 let (b, by) = (j.s("board_id"), j.s("by"));
+                if b.is_empty() { self.hang_up(false); return self.ui(Ev::Toast("A moderator disconnected you from the call".into())); }
                 if let Err(e) = self.join(&b) { return self.ui(Ev::Toast(capital(&e))); }
-                self.ui(Ev::Moved { by, board: b });
+                let to = self.live.as_ref().and_then(|l| l.names.get(&b)).map(|n| n.0.clone()).unwrap_or("another channel".into());
+                self.ui(Ev::Moved { by, to });
             },
             _ => {}
         }

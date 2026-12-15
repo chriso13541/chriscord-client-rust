@@ -114,7 +114,8 @@ impl App {
         self.header(r(main.x, main.y, main.w, 48.0));
         let mut y = main.y + 48.0;
         if self.offline { y += self.strip(r(main.x, y, main.w - mw, 30.0), "Connection lost — reconnecting…", YELLOW); }
-        if !self.warning.is_empty() { let w = self.warning.clone(); y += self.strip(r(main.x, y, main.w - mw, 30.0), &w, RED); }
+        if !self.warning.is_empty() { let w = self.warning.clone(); let h = self.strip(r(main.x, y, main.w - mw, 30.0), &w, RED); self.hit(r(main.x, y, main.w - mw, h), Act::Do("list-open", String::new()), Cursor::Hand, "Open the member list"); y += h; }
+        y += self.list_strip(r(main.x, y, main.w - mw, 30.0));
         let col = r(main.x, y, main.w - mw, main.bottom() - y);
         let input = self.composer(col);
         self.messages(r(col.x, col.y, col.w, col.h - input));
@@ -125,7 +126,7 @@ impl App {
         self.paint_offers(main);
     }
 
-    fn strip(&mut self, a: Rect, t: &str, c: Col) -> f64 {
+    pub fn strip(&mut self, a: Rect, t: &str, c: Col) -> f64 {
         let l = self.g.layout(t, st(13.0, 600).wrap(a.w - 60.0, 18.0), &[]);
         let a = r(a.x, a.y, a.w, l.h + 12.0);
         self.g.rect(a, fade(c, 0.14));
@@ -163,6 +164,7 @@ impl App {
             if h > 0.0 { self.g.corners(r(a.x, b.mid().1 - h / 2.0, 4.0, h), [0.0, 4.0, 4.0, 0.0], strong()); }
             self.server_icon(&s.domain, &s.name, b, if on || hot { 12.0 } else { 20.0 }, 16.0);
             if self.joining == s.domain { self.g.round(b, 12.0, 0x0e1117aa); }
+            if self.call.as_ref().is_some_and(|c| c.domain == s.domain) { let (cx, cy) = (b.right() - 3.0, b.bottom() - 3.0); self.g.circle(cx, cy, 10.0, bg0()); self.g.circle(cx, cy, 8.0, GREEN); self.g.icon("volume_up", cx - 5.5, cy - 5.5, 11.0, WHITE); }
             self.hit(b, Act::Join(i), Cursor::Hand, "");
             y += 48.0;
             if y > a.bottom() - 70.0 { break; }
@@ -247,7 +249,8 @@ impl App {
         self.hit(p, Act::Status, Cursor::Hand, "Your profile and status");
         self.tool("settings", r(dock.right() - 77.0, dock.y + 14.5, 28.0, 28.0), 20.0, muted(), Act::Settings("profile"), "Settings");
         self.call_buttons(dock.right() - 109.0, dock.y + 14.5);
-        self.g.icon("verified_user", dock.right() - 41.0, dock.y + 21.0, 15.0, if self.warning.is_empty() { GREEN } else { RED });
+        let ok = self.warning.is_empty() && self.x.list.page.state != "none";
+        self.tool("verified_user", r(dock.right() - 46.0, dock.y + 16.0, 25.0, 25.0), 15.0, if !ok { RED } else if self.x.list.page.yours > 0 { YELLOW } else { GREEN }, Act::Do("list-open", String::new()), "The signed member list");
         self.g.circle(dock.right() - 17.0, dock.y + 28.5, 4.0, if self.offline { RED } else { GREEN });
     }
 
