@@ -121,6 +121,50 @@ fn check_cert(hp: &str, der: &[u8], ca_ok: bool) -> Result<(), NetErr> {
 
 // ── Connections ──────────────────────────────────────────────────────────────
 
+/// What protects a connection, for showing.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Security { pub tls: &'static str, /** The key exchange is a quantum-safe one. */ pub quantum: bool, /** Who vouches for the certificate; "" if it's the server's own, pinned. */ pub issuer: String, pub expires: i64 }
+
+/// Who issued a certificate, whether that's itself, and when it runs out: the
+/// few fields of it (DER) that are shown. It's already been checked by then.
+fn about_cert(der: &[u8]) -> Option<(String, bool, i64)> {
+    /// One element: (its tag, what's in it, what follows).
+    fn el(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+        let (&tag, &n) = (b.first()?, b.get(1)?);
+        let (len, at) = if n < 128 { (n as usize, 2) } else { let k = (n & 127) as usize; if k == 0 || k > 4 { return None; } (b.get(2..2 + k)?.iter().fold(0usize, |a, x| a << 8 | *x as usize), 2 + k) };
+        Some((tag, b.get(at..at.checked_add(len)?)?, &b[at + len..]))
+    }
+    let (_, cert, _) = el(der)?;
+    let (_, mut t, _) = el(cert)?;
+    if t.first() == Some(&0xa0) { t = el(t)?.2; } // the version
+    for _ in 0..2 { t = el(t)?.2; } // serial, algorithm
+    let (_, issuer, t) = el(t)?;
+    let (_, valid, t) = el(t)?;
+    let (_, subject, _) = el(t)?;
+    let (mut org, mut name, mut rest) = (String::new(), String::new(), issuer);
+    while let Some((_, set, more)) = el(rest) {
+        rest = more;
+        let Some((_, pair, _)) = el(set) else { continue };
+        if let Some((6, oid, v)) = el(pair).filter(|p| p.0 == 6) { if let Some((_, v, _)) = el(v) {
+            let v = String::from_utf8_lossy(v).chars().filter(|c| !c.is_control()).take(80).collect();
+            match oid { [0x55, 4, 10] => org = v, [0x55, 4, 3] => name = v, _ => {} }
+        } }
+    }
+    let (tag, end, _) = el(el(valid)?.2)?;
+    let d = std::str::from_utf8(end).ok().filter(|d| d.is_ascii() && d.len() >= if tag == 23 { 12 } else { 14 })?;
+    let d = if tag == 23 { format!("{}{d}", if &d[..2] < "50" { "20" } else { "19" }) } else { d.to_string() };
+    let at = util::parse_time(&format!("{}-{}-{}T{}:{}:{}Z", &d[..4], &d[4..6], &d[6..8], &d[8..10], &d[10..12], d.get(12..14).unwrap_or("00")))?;
+    Some((if org.is_empty() { name } else { org }, issuer == subject, at))
+}
+#[cfg(test)]
+#[test]
+fn reading_certificates() {
+    // A CA's own certificate, and a home-made one, made for this.
+    let got = about_cert(include_bytes!("../../assets/test-cert.der")).unwrap();
+    assert_eq!(got, ("Some Authority".into(), false, 1893456000)); // 2030-01-01
+    assert!(about_cert(&include_bytes!("../../assets/test-cert.der")[..40]).is_none());
+}
+
 /// One connection, encrypted or (only where that's allowed) not.
 pub enum Conn { Plain(TcpStream), Tls(Box<StreamOwned<ClientConnection, TcpStream>>) }
 
@@ -165,8 +209,13 @@ impl Conn {
     pub fn nonblocking(&self) -> io::Result<()> { self.sock().set_nonblocking(true) }
     /// Whether something taken by `write` is still to go out.
     pub fn unsent(&self) -> bool { matches!(self, Conn::Tls(s) if s.conn.wants_write()) }
+    pub fn security(&self) -> Security {
+        let Conn::Tls(s) = self else { return Security::default() };
+        let c = &s.conn;
+        let (issuer, own, expires) = c.peer_certificates().and_then(|c| about_cert(c.first()?)).unwrap_or_default();
+        Security { tls: if c.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_2) { "TLS 1.2" } else { "TLS 1.3" }, quantum: self.exchange().contains("MLKEM"), issuer: if own { String::new() } else { issuer }, expires }
+    }
     /// The key exchange used, for showing.
-    #[allow(dead_code)]
     pub fn exchange(&self) -> String { match self { Conn::Tls(s) => s.conn.negotiated_key_exchange_group().map(|g| format!("{:?}", g.name())).unwrap_or_default(), _ => String::new() } }
 }
 impl Drop for Conn { fn drop(&mut self) { if let Conn::Tls(s) = self { s.conn.send_close_notify(); let _ = s.conn.write_tls(&mut s.sock); } } }

@@ -249,9 +249,7 @@ impl App {
         self.hit(p, Act::Status, Cursor::Hand, "Your profile and status");
         self.tool("settings", r(dock.right() - 77.0, dock.y + 14.5, 28.0, 28.0), 20.0, muted(), Act::Settings("profile"), "Settings");
         self.call_buttons(dock.right() - 109.0, dock.y + 14.5);
-        let ok = self.warning.is_empty() && self.x.list.page.state != "none";
-        self.tool("verified_user", r(dock.right() - 46.0, dock.y + 16.0, 25.0, 25.0), 15.0, if !ok { RED } else if self.x.list.page.yours > 0 { YELLOW } else { GREEN }, Act::Do("list-open", String::new()), "The signed member list");
-        self.g.circle(dock.right() - 17.0, dock.y + 28.5, 4.0, if self.offline { RED } else { GREEN });
+        self.conn_button(dock);
     }
 
     fn header(&mut self, a: Rect) {
@@ -543,7 +541,11 @@ impl App {
         if !m.reactions.is_empty() {
             cy += 4.0;
             let mut rx = bx;
-            for (e, n, who) in &m.reactions {
+            // Past a couple of rows' worth, the rest wait behind "+N".
+            const MOST: usize = 14;
+            let (all, open) = (m.reactions.len(), self.x.all_reactions.contains(&m.id));
+            let shown = if open || all <= MOST { all } else { MOST - 1 };
+            for (e, n, who) in &m.reactions[..shown] {
                 let mine = who.contains(&self.me);
                 let own = e.strip_prefix("c:");
                 let (le, ln) = (self.g.layout(if own.is_some() { "" } else { e }, st(18.0 / super::emoji::EM, 400), &[]), self.g.layout(&n.to_string(), st(12.8, 600), &[]));
@@ -556,9 +558,20 @@ impl App {
                     if mine || self.hot(b) { self.g.border(b, 8.0, 1.0, if mine { accent() } else { line() }); }
                     if let Some(id) = own { self.emoji_picture(id, r(b.x + 8.0, b.y + 4.0, 18.0, 18.0)); } else { self.g.draw(&le, b.x + 8.0, b.mid().1 - le.h / 2.0, ink()); }
                     self.g.draw(&ln, b.x + 12.0 + ew, b.mid().1 - ln.h / 2.0, if mine { strong() } else { ink() });
-                    self.hit(b, Act::React(m.id.clone(), e.clone()), Cursor::Hand, "");
+                    if self.hot(b) { let t = self.who_reacted(e, *n, who); self.hit_tip(b, Act::React(m.id.clone(), e.clone()), Cursor::Hand, t); } else { self.hit(b, Act::React(m.id.clone(), e.clone()), Cursor::Hand, ""); }
                 }
                 rx += b.w + 4.0;
+            }
+            if all > MOST {
+                let l = self.g.layout(&if open { "Show less".to_string() } else { format!("+{}", all - shown) }, st(12.8, 600), &[]);
+                if rx + l.w + 16.0 > bx + bw && rx > bx { rx = bx; cy += 30.0; }
+                let b = r(rx, cy, l.w + 16.0, 26.0);
+                if on {
+                    self.g.round(b, 8.0, bg3());
+                    if self.hot(b) { self.g.border(b, 8.0, 1.0, line()); }
+                    self.g.draw(&l, b.x + 8.0, b.mid().1 - l.h / 2.0, muted());
+                    self.hit_tip(b, Act::Do("reactions", m.id.clone()), Cursor::Hand, if open { "Collapse reactions".into() } else { format!("{} more reactions", all - shown) });
+                }
             }
             cy += 26.0;
         }
@@ -579,6 +592,16 @@ impl App {
         h
     }
 
+    /// "You, Dana and faye reacted with :tada:".
+    fn who_reacted(&self, e: &str, n: i64, who: &[String]) -> String {
+        let mine = who.contains(&self.me).then(|| "You".to_string());
+        let mut names: Vec<String> = mine.into_iter().chain(who.iter().filter(|u| **u != self.me).map(|u| self.display(u))).collect();
+        // (Ones brought over from Discord are only a number.)
+        let more = n - who.len() as i64;
+        if more > 0 { names.push(format!("{more} {} on Discord", if more == 1 { "person" } else { "people" })); }
+        format!("{} reacted with {}", list_names(&names), self.emoji_said(e))
+    }
+
     fn attachment(&mut self, m: &Msg, i: usize, f: &Att, x: f64, y: f64, w: f64, on: bool) -> f64 {
         let key = format!("{}#{i}", m.id);
         let picture = f.mime.starts_with("image/") && f.mime != "image/svg+xml" && !f.missing && f.size < 24 << 20;
@@ -590,6 +613,7 @@ impl App {
             if on { self.file_picture(&key, f, a, 8.0); }
             return a.h;
         }
+        if let Some(h) = self.media(&key, f, x, y, w, on) { return h; }
         let size = if f.missing { "not found".into() } else if f.size >= 1 << 20 { format!("{:.1} MB", f.size as f64 / 1048576.0) } else if f.size > 0 { format!("{} KB", (f.size + 1023) / 1024) } else { String::new() };
         let size = if f.spoiler { format!("spoiler · {size}") } else { size };
         let (ln, ls) = (self.g.layout(&f.name, st(13.6, 600).max(w - 160.0), &[]), self.g.layout(&size, st(12.0, 400), &[]));
@@ -603,22 +627,25 @@ impl App {
             self.g.draw(&ls, a.x + 48.0 + ln.w, a.mid().1 - ls.h / 2.0, muted());
             if !f.missing { self.g.icon("download", a.right() - 28.0, a.y + 11.0, 16.0, muted()); self.hit(a, Act::Save(m.id.clone(), i), Cursor::Hand, "Download"); }
         }
+        // It would play here, but for one thing.
+        if super::player::kind(f).is_some() { if on { self.g.text("Install FFmpeg on this computer to play it here", x + 2.0, y + 44.0, st(12.0, 400).max(w), muted()); } return 60.0; }
         38.0
     }
 
+    /// What's over something marked a spoiler, until it's clicked.
+    pub fn cover(&mut self, key: &str, a: Rect, q: f64) {
+        let hot = self.hot(a);
+        self.g.round(a, q, bg2());
+        self.g.shades(a, q, &[fade(accent(), 0.10), fade(accent(), 0.28), fade(accent(), 0.06)], true);
+        let l = self.g.layout("SPOILER", st(12.5, 700).spacing(0.5), &[]);
+        let b = r(a.mid().0 - l.w / 2.0 - 14.0, a.mid().1 - 16.0, l.w + 28.0, 32.0);
+        self.g.round(b, 16.0, if hot { 0x000000cc } else { 0x0000008c });
+        self.g.draw(&l, b.x + 14.0, b.mid().1 - l.h / 2.0, WHITE);
+        self.hit(a, Act::Do("reveal", key.into()), Cursor::Hand, "Show it");
+    }
     /// An attached picture: its place until it's here, or its cover if it's a spoiler.
     pub fn file_picture(&mut self, key: &str, f: &Att, a: Rect, q: f64) {
-        let covered = f.spoiler && !self.x.shown.contains(key);
-        if covered {
-            let hot = self.hot(a);
-            self.g.round(a, q, bg2());
-            self.g.shades(a, q, &[fade(accent(), 0.10), fade(accent(), 0.28), fade(accent(), 0.06)], true);
-            let l = self.g.layout("SPOILER", st(12.5, 700).spacing(0.5), &[]);
-            let b = r(a.mid().0 - l.w / 2.0 - 14.0, a.mid().1 - 16.0, l.w + 28.0, 32.0);
-            self.g.round(b, 16.0, if hot { 0x000000cc } else { 0x0000008c });
-            self.g.draw(&l, b.x + 14.0, b.mid().1 - l.h / 2.0, WHITE);
-            return self.hit(a, Act::Do("reveal", key.into()), Cursor::Hand, "Show it");
-        }
+        if f.spoiler && !self.x.shown.contains(key) { return self.cover(key, a, q); }
         if !self.files.contains_key(key) { if self.g.clip().w <= 0.0 { return; } self.files.insert(key.into(), (Pic::Asked, Instant::now())); self.send(Cmd::File { id: key.into(), meta: f.clone() }); }
         let (p, _) = self.files.remove(key).unwrap();
         match &p {
@@ -783,4 +810,19 @@ fn reading_messages() {
     assert_eq!(mentions("hi @Chris! not me@chris or @christine", "chris").len(), 1);
     assert!(emoji_only("🎉 🦀") && emoji_only("👩‍💻🇺🇸❤️") && !emoji_only("ok 🎉") && !emoji_only("1") && !emoji_only("🎉🎉🎉🎉") && !emoji_only(""));
     assert_eq!(emoji_marks("a ❤️ b 👩‍💻🦀!", 2.0).iter().step_by(4).map(|m| m.0.clone()).collect::<Vec<_>>(), [2..8, 11..26]);
+}
+
+/// "a", "a and b", "a, b and c", "a, b, c and 4 others".
+fn list_names(n: &[String]) -> String {
+    match n {
+        [] => "Someone".into(), [a] => a.clone(),
+        _ if n.len() <= 3 => format!("{} and {}", n[..n.len() - 1].join(", "), n[n.len() - 1]),
+        _ => format!("{} and {} other{}", n[..3].join(", "), n.len() - 3, if n.len() == 4 { "" } else { "s" }),
+    }
+}
+#[cfg(test)]
+#[test]
+fn names_in_a_row() {
+    let n = |k: usize| list_names(&["a", "b", "c", "d", "e"][..k].iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!([n(1), n(2), n(3), n(4), n(5)], ["a", "a and b", "a, b and c", "a, b, c and 1 other", "a, b, c and 2 others"]);
 }

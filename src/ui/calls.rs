@@ -130,6 +130,7 @@ impl App {
             "deafen" => self.set_hush(!d, !d, if d { "undeafen" } else { "deafen" }),
             "call-end" => { audio::GONE.store(true, Relaxed); self.send(Cmd::Leave); }
             "call-noise" => { let on = self.own("audio", "noiseSuppression", 1) != 0; self.prefs.at("audio").set("noiseSuppression", !on); self.save_prefs(); }
+            "conn" => self.conn_open(),
             "call-who" => if let Some(c) = self.call.clone() {
                 let mut v = vec![head("End-to-end encrypted")];
                 for (u, w) in &c.with {

@@ -56,6 +56,11 @@ fn swap_tokens(t: &str, mut f: impl FnMut(&mut String, &str, &str, &str)) -> Str
 }
 
 impl App {
+    /// What a reaction's emoji is called.
+    pub fn emoji_said(&self, e: &str) -> String {
+        if let Some(id) = e.strip_prefix("c:") { return self.custom(id).map_or("a deleted emoji".into(), |c| format!(":{}:", c.name)); }
+        name_of(e).or_else(|| groups().iter().flat_map(|g| &g.list).find(|x| x.0.replace('\u{fe0f}', "") == e.replace('\u{fe0f}', "")).map(|x| x.1)).map_or(e.into(), |n| format!(":{n}:"))
+    }
     fn custom(&self, id: &str) -> Option<&Emoji> { self.emoji.iter().find(|e| e.id.eq_ignore_ascii_case(id)) }
 
     /// The stickers in a message, and what's left of it without them.

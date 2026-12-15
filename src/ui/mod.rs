@@ -9,6 +9,7 @@
 mod attach;
 mod calls;
 mod chat;
+mod conn;
 mod emoji;
 mod extra;
 mod field;
@@ -20,6 +21,7 @@ mod menu;
 mod motion;
 mod moving;
 pub mod pick;
+mod player;
 mod plugins;
 mod popups;
 mod profile;
@@ -84,14 +86,14 @@ pub enum Act {
 }
 
 /// What other threads tell the window.
-pub enum Note { Engine(Ev), Preview(u64, Option<Image>), Picked(Result<Vec<std::path::PathBuf>, String>),
+pub enum Note { Engine(Ev), /** What's in a file that can be played (or how it looks at some moment); there's something new from the one playing. */ Looked(String, Option<f64>, player::Look), Playing, Preview(u64, Option<Image>), Picked(Result<Vec<std::path::PathBuf>, String>),
     /// A file or folder chosen for something in settings.
     Chosen(&'static str, Result<Option<std::path::PathBuf>, String>),
     Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>),
     /// A background picture, softened and ready.
     Backdrop(u64, Option<Image>), /** Bound keys that are down, in any window. */ Keys(HashSet<String>), Unpacked(motion::Slot, Option<Image>) }
 
-pub struct Hit { at: Rect, act: Act, cursor: Cursor, tip: &'static str }
+pub struct Hit { at: Rect, act: Act, cursor: Cursor, tip: std::borrow::Cow<'static, str> }
 
 #[derive(PartialEq, Clone, Copy)]
 enum Screen { Gate, Servers, Chat }
@@ -253,8 +255,9 @@ pub fn run() -> Result<(), String> {
             if timing { eprintln!("frame {:.1} ms, {:.1} of it showing it", t.elapsed().as_secs_f64() * 1000.0, a.win.took); }
             // One frame for each the screen shows, while things move.
             if (a.gliding() || a.x.motion.on) && a.win.next_frame() { a.x.motion.drawn = None; }
-        }
+        } else if !a.dirty && !a.media_redraw() { a.dirty = true; continue; }
         let wait = a.next_wake();
+        let wait = match a.media_wake() { Some(m) if wait < 0 || m < wait => m, _ => wait };
         if !queue.lock().unwrap().is_empty() { continue; }
         for i in a.win.wait(wait) {
             a.input(i);
@@ -296,6 +299,7 @@ impl App {
         -1
     }
     fn timers(&mut self) {
+        self.media_tick();
         self.extra_timers();
         self.call_timers();
         if self.list_wake().is_some() && self.x.list.tick.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) { self.x.list.tick = Some(Instant::now()); self.dirty = true; }
@@ -317,8 +321,11 @@ impl App {
     // ── From the engine ──────────────────────────────────────────────────────
 
     fn note(&mut self, n: Note) {
+        if matches!(n, Note::Playing) { return; } // (media_tick sees to it)
         self.dirty = true;
         match n {
+            Note::Playing => {}
+            Note::Looked(k, at, l) => self.looked(k, at, l),
             Note::Engine(e) => self.event(e),
             Note::Preview(id, p) => self.previewed(id, p),
             Note::Chosen(then, r) => self.chosen_file(then, r),
@@ -430,6 +437,9 @@ impl App {
                 self.win.title(&t);
             }
             Ev::Dropped => { self.offline = true; self.typed = None; }
+            Ev::Media(k, u) => self.media_at(k, u),
+            Ev::Ping(ms) => self.x.conn.ping(ms),
+            Ev::Secure(s) => self.x.conn.secure(s),
             Ev::Left => { self.leave(); self.screen = Screen::Servers; }
             Ev::Rooms(r) => {
                 self.rooms = r;
@@ -462,7 +472,10 @@ impl App {
             }),
             Ev::People(p) => self.people = p,
             Ev::Typing(u, on) => { if on { self.typing.insert(u, Instant::now()); } else { self.typing.remove(&u); } }
-            Ev::Call(c) => { if c.is_none() { self.talking.clear(); } self.call = c; self.hear(); }
+            Ev::Call(c) => {
+                // (What was known of who's talking was about that channel, while it was connected.)
+                if c.as_ref().is_none_or(|c| c.stage == crate::session::Stage::Back || self.call.as_ref().is_none_or(|o| (&o.board, &o.domain) != (&c.board, &c.domain))) { self.talking.clear(); }
+                self.call = c; self.hear(); }
             Ev::Mute(m, d) => self.hushed = (m, d),
             Ev::Speaking(u, on) => if self.talking.get(&u).is_some_and(|t| t.0) != on { self.talking.insert(u, (on, Instant::now())); },
             Ev::List(p) => self.got_list(p),
@@ -503,6 +516,8 @@ impl App {
         self.waiting.clear(); self.files_up.clear(); self.emoji.clear(); self.emoji_pics.clear();
         if !self.board.is_empty() { self.x.last.insert(std::mem::take(&mut self.domain), std::mem::take(&mut self.board)); }
         (self.board, self.domain, self.warning) = Default::default();
+        self.x.conn.reset();
+        self.media_clear();
         self.x.list.page = Default::default();
         self.x.info = Json::Null;
         self.chans.clear(); self.rooms.clear(); self.unread.clear(); self.people = People::default(); self.voice.clear(); self.calls = Default::default(); self.typing.clear(); self.pics.clear(); self.files.clear();
@@ -561,7 +576,9 @@ impl App {
     // ── Painting ─────────────────────────────────────────────────────────────
 
     fn scale(&self) -> f64 { self.win.dpi * self.zoom }
-    fn hit(&mut self, at: Rect, act: Act, cursor: Cursor, tip: &'static str) { let at = at.meet(&self.g.clip()); if at.w > 0.0 && at.h > 0.0 { self.hits.push(Hit { at, act, cursor, tip }); } }
+    fn hit(&mut self, at: Rect, act: Act, cursor: Cursor, tip: &'static str) { let at = at.meet(&self.g.clip()); if at.w > 0.0 && at.h > 0.0 { self.hits.push(Hit { at, act, cursor, tip: tip.into() }); } }
+    /// One whose tip is made up on the spot.
+    fn hit_tip(&mut self, at: Rect, act: Act, cursor: Cursor, tip: String) { let n = self.hits.len(); self.hit(at, act, cursor, ""); if let Some(h) = self.hits.get_mut(n) { h.tip = tip.into(); } }
     fn hot(&self, at: Rect) -> bool { !self.cold && at.meet(&self.g.clip()).has(self.mouse) }
 
     fn paint(&mut self) {
@@ -571,7 +588,9 @@ impl App {
         self.hits.clear();
         self.links.clear();
         self.x.frame_at = None;
+        self.x.play.spot = None;
         let all = r(0.0, 0.0, self.g.w, self.g.h);
+        if self.media_over(all) { self.x.motion.old = None; self.media_seen(); self.g.end(); self.win.present(&self.g.px.borrow()); self.shot(); return self.point(); }
         if self.backdrop.is_none() || self.set.is_some() { self.x.back = None; self.g.rect(all, bg0()); }
         let body = r(0.0, TITLE, all.w, all.h - TITLE);
         self.cold = self.menu.is_some() || self.dialog.is_some();
@@ -594,15 +613,20 @@ impl App {
         self.motion_end();
         self.view_over();
         self.tooltip(all);
+        self.conn_watch();
+        self.media_seen();
         self.g.end();
         self.win.present(&self.g.px.borrow());
+        self.shot();
+        self.point();
+    }
+    fn shot(&self) {
         if let Ok(p) = std::env::var("CHRISCORD_SHOT") { // for the checks: the picture, and what can be clicked where
             self.g.save_png(&p);
             let k = self.scale();
             let hits: String = self.hits.iter().map(|h| { let (x, y) = h.at.mid(); format!("{} {} {:?}\n", (x * k) as i64, (y * k) as i64, h.act) }).collect();
             let _ = std::fs::write(format!("{p}.hits"), hits);
         }
-        self.point();
     }
 
     /// What the mouse is over now; repaints if that changes how things look.
@@ -721,9 +745,9 @@ impl App {
 
     fn tooltip(&mut self, a: Rect) {
         let m = self.mouse;
-        let Some((at, tip)) = self.hits.iter().rev().find(|h| h.at.has(m)).filter(|h| !h.tip.is_empty()).map(|h| (h.at, h.tip)) else { return };
-        let l = self.g.layout(tip, st(12.5, 600), &[]);
-        let l = if l.w > 320.0 { self.g.layout(tip, st(12.5, 600).wrap(320.0, 17.0), &[]) } else { l };
+        let Some((at, tip)) = self.hits.iter().rev().find(|h| h.at.has(m)).filter(|h| !h.tip.is_empty()).map(|h| (h.at, h.tip.clone())) else { return };
+        let l = self.g.layout(&tip, st(12.5, 600), &[]);
+        let l = if l.w > 320.0 { self.g.layout(&tip, st(12.5, 600).wrap(320.0, 17.0), &[]) } else { l };
         let (w, h) = (l.w + 16.0, l.h + 10.0);
         let y = if at.y - h - 6.0 > TITLE { at.y - h - 6.0 } else { at.bottom() + 6.0 };
         let b = r((at.mid().0 - w / 2.0).clamp(4.0, a.w - w - 4.0), y, w, h);
@@ -771,6 +795,7 @@ impl App {
             Input::Focus(f) => { self.active = f; if !f { self.menu = None; } self.last_key = Instant::now(); self.dirty = true; if f { let b = self.board.clone(); self.unread.remove(&b); } }
             Input::Move(x, y) => {
                 self.mouse = (x / k, y / k);
+                self.media_moved();
                 if let (true, Some((_, p))) = (self.x.titled, self.x.title) { if (p.0 - self.mouse.0).abs() + (p.1 - self.mouse.1).abs() >= 4.0 { self.x.title = None; self.x.titled = false; return self.win.drag(8); } }
                 if let Some((w, a)) = self.sliding.clone() { self.slid(w, &a, false); }
                 if let Some(b) = self.held { let m = self.mouse; self.field(b).click(m, true); self.dirty = true; }
@@ -798,6 +823,7 @@ impl App {
                 if matches!(self.dialog, Some(Dialog::Picture(_))) && self.view_fresh() && !matches!(act, Act::Min | Act::Max | Act::Close | Act::Drag | Act::Edge(_)) { return; }
                 if matches!(self.dialog, Some(Dialog::Picture(_))) && act == Act::None && self.view_drag(self.mouse, true) { return; }
                 if self.x.picked.take().is_some() { self.dirty = true; }
+                self.media_clicked(&act);
                 // On a message's words: picking them out starts here.
                 if matches!(act, Act::Row(_)) { if let Some((id, i)) = self.text_at(self.mouse) { self.x.picked = Some((id, i, i)); self.x.picking = true; } }
                 if self.x.res.open && !matches!(act, Act::Focus(Box_::Search) | Act::Do("search-pick", _) | Act::None) { self.x.res.open = false; }
@@ -809,6 +835,7 @@ impl App {
             // A wheel's notches are smoothed out; a touchpad is already smooth.
             Input::Scroll(d, notch, _) => if notch && !matches!(self.dialog, Some(Dialog::Picture(_))) { self.glide(d) } else { self.stop_gliding(); self.scroll(d) },
             Input::Text(t) => {
+                if self.media_key(None, &t, Mods::default()) { return; }
                 if self.focus.is_none() && self.screen == Screen::Chat && self.dialog.is_none() { self.focus(Some(Box_::Compose)); }
                 if let Some(b) = self.focus { self.field(b).insert(&t); self.typed_in(b); }
             }
@@ -860,6 +887,7 @@ impl App {
 
     fn key(&mut self, k: K, m: Mods) {
         self.mods = m;
+        if self.media_key(Some(k), "", m) { return; }
         if self.menu.is_some() { self.menu = None; self.dirty = true; if k == K::Esc { return; } }
         if m.ctrl && m.shift { match k { K::Char('m' | 'M') => { self.call_do("mute"); return; } K::Char('d' | 'D') => { self.call_do("deafen"); return; } _ => {} } }
         if m.ctrl && k == K::Char('c') && self.focus.is_none_or(|b| !self.boxes[&b].selected()) { if let Some(t) = self.picked_text() { self.win.copy(&t); return; } }
@@ -952,7 +980,7 @@ impl App {
             Act::Suggest(i) => { self.accept(Some(i)); }
             Act::Plugin(id) => { let open = matches!(&self.dialog, Some(Dialog::Plugin(p)) if *p == id); if open { self.act(Act::CloseDialog); } else { self.x.pop_scroll = 0.0; self.dialog = Some(Dialog::Plugin(id)); self.focus(None); } }
             Act::Call(b) => self.call_click(b),
-            Act::Do(what, arg) => if !(self.call_do(what) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
+            Act::Do(what, arg) => if !(self.call_do(what) || self.media_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
             Act::Focus(b) => { self.focus(Some(b)); let m = self.mouse; self.field(b).click(m, false); self.held = Some(b); }
             // Twice quickly fills the screen, or stops; once and moving drags. (Not
             // until it moves: the system takes the mouse from then on, and
@@ -1039,6 +1067,7 @@ impl App {
     fn chat_do(&mut self, what: &str, arg: &str) -> bool {
         match what {
             "reveal" => { self.x.shown.insert(arg.into()); }
+            "reactions" => { if !self.x.all_reactions.remove(arg) { self.x.all_reactions.insert(arg.into()); } if let Some(c) = self.chans.get_mut(&self.board) { c.heights.remove(arg); } }
             "hush-mentions" => {
                 let (on, host) = (!self.hushed(), crate::net::host_port(&self.domain));
                 let a = self.prefs.at("mentions_muted");

@@ -31,7 +31,7 @@ PulseAudio or PipeWire (with pipewire-pulse) running, and nothing installed to b
 Wayland itself, with `CHRISCORD_WAYLAND=1` (files can't be dropped on it there).
 
 Optional, and only that feature is missing without them: GTK 3, `zenity` or `kdialog` to choose
-files; Enchant 2 and a dictionary for spelling; `ffmpeg` to convert videos; `pw-play`, `paplay`
+files; Enchant 2 and a dictionary for spelling; `ffmpeg` to play videos and sound, and to convert videos; `pw-play`, `paplay`
 or `aplay` for sounds; a keyring (GNOME Keyring, KWallet) to keep "Keep me signed in" in.
 
 **Windows** builds and has been run under Wine, where its window is pixel for pixel the Linux
@@ -67,6 +67,7 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
     src/remember.rs  "Keep me signed in": the same saved sign-in as the Go client's
     src/session/voice.rs  calls: joining, who's in them, getting one back after a drop
     src/session/list.rs   running the signed member list: approvals, invites, starting one
+    src/player/      videos and sound in chat: FFmpeg, and the server it reads them from
     src/call/        their sound: crypt.rs (keys and sealed frames), rtc.rs (WebRTC, by str0m),
                      audio.rs (volumes, speech detection, smooth playback), codec.rs (Opus and
                      RNNoise), sound.rs (microphone and speakers)

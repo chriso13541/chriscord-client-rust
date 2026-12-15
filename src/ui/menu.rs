@@ -21,10 +21,12 @@ pub mod perm {
 pub struct Roles { pub mine: i64, pub version: i64, pub roles: HashMap<String, i64>, /** What each may do. */ pub powers: HashMap<String, i64>, pub members: Json }
 
 #[derive(Clone, PartialEq)]
-enum Kind { Item, Line, Head, /** How loud someone is to you, 0–200. */ Volume(String, i64) }
+enum Kind { Item, Line, Head, /** How loud someone is to you, 0–200. */ Volume(String, i64), /** The connection's panel (conn.rs), all there is in its menu. */ Conn }
 #[derive(Clone)]
 pub struct Item { label: String, icon: &'static str, act: Act, kind: Kind, danger: bool, off: bool, check: Option<bool>, bold: bool }
 pub struct Menu { items: Vec<Item>, at: (f64, f64) }
+impl Menu { pub fn conn(&self) -> bool { self.items.first().is_some_and(|i| i.kind == Kind::Conn) } }
+pub fn conn() -> Item { Item { kind: Kind::Conn, ..it("", "", Act::None) } }
 
 pub fn it(label: impl Into<String>, icon: &'static str, act: Act) -> Item { Item { label: label.into(), icon, act, kind: Kind::Item, danger: false, off: false, check: None, bold: false } }
 pub fn line() -> Item { Item { kind: Kind::Line, ..it("", "", Act::None) } }
@@ -195,9 +197,20 @@ impl App {
         self.hits.clear();
         self.links.clear();
         self.hit(a, Act::CloseMenu, Cursor::Arrow, "");
+        if m.conn() {
+            let (w, h) = self.conn_size();
+            let b = r(m.at.0, (m.at.1 - h).max(a.y + 6.0).floor(), w, h);
+            self.shadow(b, 10.0);
+            self.g.round(b, 10.0, bg2());
+            self.g.border(b, 10.0, 1.0, line_());
+            self.hit(b, Act::None, Cursor::Arrow, "");
+            self.conn_panel(b);
+            self.menu = Some(m);
+            return;
+        }
         let s = st(13.76, 400);
         let w = m.items.iter().map(|i| match i.kind { Kind::Volume(..) => 200.0, _ => self.g.layout(&i.label, s, &[]).w + 16.0 + if i.icon.is_empty() && i.check.is_none() { 0.0 } else { 27.0 } }).fold(174.0, f64::max).min(266.0).ceil();
-        let tall = |i: &Item| match i.kind { Kind::Line => 9.0, Kind::Head => 23.0, Kind::Volume(..) => 26.0, Kind::Item => 31.0 };
+        let tall = |i: &Item| match i.kind { Kind::Line => 9.0, Kind::Head => 23.0, Kind::Conn => 0.0, Kind::Volume(..) => 26.0, Kind::Item => 31.0 };
         let h = m.items.iter().map(tall).sum::<f64>() + 14.0;
         let flip = |p: f64, size: f64, lo: f64, hi: f64| if p + size > hi - 6.0 { (p - size).max(lo + 6.0) } else { p.max(lo + 6.0) };
         let b = r(flip(m.at.0, w + 14.0, a.x, a.right()).floor(), flip(m.at.1, h, a.y, a.bottom()).floor(), w + 14.0, h);
@@ -210,6 +223,7 @@ impl App {
             let q = r(b.x + 7.0, y, w, tall(i));
             y += q.h;
             match &i.kind {
+                Kind::Conn => {}
                 Kind::Line => self.g.rect(r(q.x + 6.0, q.y + 4.0, q.w - 12.0, 1.0), line_()),
                 Kind::Head => { self.g.textc(&i.label.to_uppercase(), q.x + 8.0, q.y + 13.5, st(10.88, 700).spacing(0.44).max(q.w - 16.0), muted()); }
                 Kind::Volume(u, v) => {

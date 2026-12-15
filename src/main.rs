@@ -5,6 +5,7 @@ mod account; mod call; mod crypto; mod e2ee; mod bots;
 mod cloud;
 mod files;
 mod games;
+mod player;
 mod prefs;
 mod preview;
 mod remember;
@@ -89,6 +90,9 @@ fn cli() {
         Ev::Failed(w) | Ev::ConnectFailed(w) => println!("failed {w}"),
         Ev::Connected { domain, name, me } => println!("connected {domain} {name:?} as {me}"),
         Ev::Dropped => println!("dropped"),
+        Ev::Media(k, u) => println!("media {k} {}", u.unwrap_or_default()),
+        Ev::Ping(ms) => println!("ping {}", ms.map_or("lost".into(), |v| format!("{v:.1}"))),
+        Ev::Secure(s) => println!("secure {s:?}"),
         Ev::Rooms(r) => println!("rooms {}", r.iter().map(|r| format!("{}:{}", r.name, r.boards.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(" ")),
         Ev::History { board, msgs } => { println!("history {board} {}", msgs.len()); for m in &msgs[msgs.len().saturating_sub(4)..] { println!("  {}", show(m)); } println!("  locked={} ok={}", msgs.iter().filter(|m| m.state == State::Locked).count(), msgs.iter().filter(|m| m.state == State::Ok).count()); }
         Ev::Older { msgs, .. } => println!("older {} ok={}", msgs.len(), msgs.iter().filter(|m| m.state == State::Ok).count()),

@@ -41,7 +41,7 @@ pub enum Input {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Cursor { Arrow, Hand, Text, EdgeX, EdgeY, Corner }
+pub enum Cursor { Arrow, Hand, Text, EdgeX, EdgeY, Corner, Hidden }
 
 type Pane = softbuffer::Surface<Rc<winit::window::Window>, Rc<winit::window::Window>>;
 
@@ -148,8 +148,9 @@ impl Window {
     }
     pub fn set_cursor(&mut self, c: Cursor) {
         if c == self.cursor { return; }
+        if (c == Cursor::Hidden) != (self.cursor == Cursor::Hidden) { self.win.set_cursor_visible(c != Cursor::Hidden); }
         self.cursor = c;
-        self.win.set_cursor(match c { Cursor::Arrow => CursorIcon::Default, Cursor::Hand => CursorIcon::Pointer, Cursor::Text => CursorIcon::Text, Cursor::EdgeX => CursorIcon::EwResize, Cursor::EdgeY => CursorIcon::NsResize, Cursor::Corner => CursorIcon::NwseResize });
+        self.win.set_cursor(match c { Cursor::Arrow | Cursor::Hidden => CursorIcon::Default, Cursor::Hand => CursorIcon::Pointer, Cursor::Text => CursorIcon::Text, Cursor::EdgeX => CursorIcon::EwResize, Cursor::EdgeY => CursorIcon::NsResize, Cursor::Corner => CursorIcon::NwseResize });
     }
     /// Hands a drag to the system: 8 moves, 0–7 resize from an edge
     /// (clockwise from the top left).
@@ -157,6 +158,8 @@ impl Window {
         use ResizeDirection::*;
         let _ = if dir == 8 { self.win.drag_window() } else { self.win.drag_resize_window([NorthWest, North, NorthEast, East, SouthEast, South, SouthWest, West][dir as usize & 7]) };
     }
+    /// All of the screen it's on, or back to how it was.
+    pub fn fullscreen(&self, on: bool) { self.win.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None))); }
     pub fn minimise(&self) { self.win.set_minimized(true); }
     pub fn toggle_max(&self) { self.win.set_maximized(!self.win.is_maximized()); }
     pub fn attention(&self) { self.win.request_user_attention(Some(UserAttentionType::Informational)); }

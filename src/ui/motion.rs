@@ -16,7 +16,7 @@ pub struct Motion {
     was: Scene,
     /// The window as it was, since when, for how long (ms), and how far
     /// down from the top it starts.
-    old: Option<(Vec<u32>, Instant, f64, f64)>,
+     pub old: Option<(Vec<u32>, Instant, f64, f64)>,
     /// The panel on the right that's sliding: where it is (or was), whether
     /// it's coming, and since when.
     slide: Option<(Rect, bool, Instant)>, panel: Rect,

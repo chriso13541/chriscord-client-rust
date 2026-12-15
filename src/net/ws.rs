@@ -2,19 +2,22 @@
 //! network has quietly gone (a ping every 5 s, given up on after 15 s of
 //! silence — as the Go client does).
 
-use super::{tls::Conn, Addr, Kind, NetErr};
+use super::{tls::{Conn, Security}, Addr, Kind, NetErr};
 use crate::{crypto, util};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-struct Out { q: Mutex<(VecDeque<Vec<u8>>, bool)>, wake: polling::Poller }
+struct Out { q: Mutex<(VecDeque<Vec<u8>>, bool)>, wake: polling::Poller, often: AtomicBool }
 
 /// The sending side. Dropping it says goodbye and closes.
-pub struct Ws(Arc<Out>);
+pub struct Ws(Arc<Out>, pub Security);
 impl Ws {
     pub fn send(&self, text: String) { self.0.q.lock().unwrap().0.push_back(frame(1, text.as_bytes())); let _ = self.0.wake.notify(); }
+    /// Times the server more often, while someone's looking at it.
+    pub fn often(&self, on: bool) { if self.0.often.swap(on, Relaxed) != on { let _ = self.0.wake.notify(); } }
 }
 impl Drop for Ws {
     fn drop(&mut self) { let mut q = self.0.q.lock().unwrap(); q.0.push_back(frame(8, &1000u16.to_be_bytes())); q.1 = true; drop(q); let _ = self.0.wake.notify(); }
@@ -33,7 +36,7 @@ fn frame(op: u8, data: &[u8]) -> Vec<u8> {
     f
 }
 
-pub enum Event { Text(String), Closed }
+pub enum Event { Text(String), /** How long the server took to answer a ping (ms); None if it hasn't. */ Pong(Option<f64>), Closed }
 
 /// Connects, then runs the connection on its own thread; `on` gets every
 /// message and, last, Closed.
@@ -56,20 +59,23 @@ pub fn open(base: &str, path: &str, on: impl Fn(Event) + Send + 'static) -> Resu
     if head.get(9..12) != Some("101") || accept != Some(util::b64(&sha)) { return Err(net(head.lines().next().unwrap_or("bad answer"))); }
     buf.drain(..end);
     c.nonblocking().map_err(|e| net(&e.to_string()))?;
-    let out = Arc::new(Out { q: Mutex::new((VecDeque::new(), false)), wake: polling::Poller::new().map_err(|e| net(&e.to_string()))? });
+    let out = Arc::new(Out { q: Mutex::new((VecDeque::new(), false)), wake: polling::Poller::new().map_err(|e| net(&e.to_string()))?, often: AtomicBool::new(false) });
+    let sec = c.security();
     let o = out.clone();
     std::thread::Builder::new().name("ws".into()).spawn(move || {
         // (The connection is taken out of the poller before it's closed.)
         if unsafe { o.wake.add(c.sock(), polling::Event::readable(1)) }.is_ok() { run(&mut c, buf, &o, &on); let _ = o.wake.delete(c.sock()); }
         on(Event::Closed);
     }).map_err(|e| net(&e.to_string()))?;
-    Ok(Ws(out))
+    Ok(Ws(out, sec))
 }
 
 const MAX_MSG: usize = 64 << 20;
 
 fn run(c: &mut Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
-    let (mut heard, mut pinged) = (Instant::now(), Instant::now());
+    let mut heard = Instant::now();
+    // The ping that's out: its number and when it went. The first goes at once.
+    let (mut no, mut out_since, mut next) = (0u32, None::<Instant>, Instant::now());
     let mut pending: Vec<u8> = vec![];
     let mut message: Vec<u8> = vec![];
     let mut tmp = vec![0u8; 32768];
@@ -91,6 +97,7 @@ fn run(c: &mut Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
                 }
                 8 => return,
                 9 => pending.extend(frame(10, data)),
+                10 if data == no.to_be_bytes() => if let Some(t) = out_since.take() { on(Event::Pong(Some(t.elapsed().as_secs_f64() * 1000.0))); },
                 _ => {}
             }
             used += end;
@@ -100,7 +107,10 @@ fn run(c: &mut Conn, mut buf: Vec<u8>, out: &Out, on: &impl Fn(Event)) {
         if buf.is_empty() && buf.capacity() > 1 << 20 { buf = vec![]; } // a big history doesn't keep its buffer
 
         let closing = { let mut q = out.q.lock().unwrap(); q.0.drain(..).for_each(|f| pending.extend(f)); q.1 };
-        if pinged.elapsed() > Duration::from_secs(5) { pinged = Instant::now(); pending.extend(frame(9, &[])); }
+        let every = Duration::from_secs(if out.often.load(Relaxed) { 2 } else { 5 });
+        next = next.min(Instant::now() + every);
+        if out_since.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) { out_since = None; on(Event::Pong(None)); }
+        if out_since.is_none() && next <= Instant::now() { no = no.wrapping_add(1); (out_since, next) = (Some(Instant::now()), Instant::now() + every); pending.extend(frame(9, &no.to_be_bytes())); }
         while !pending.is_empty() {
             match c.write(&pending) {
                 Ok(0) => return,

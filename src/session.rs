@@ -90,6 +90,10 @@ pub enum Cmd {
     /// A picture from the web, for a link to one.
     Web(String),
     Ws(u64, ws::Event),
+    /// Makes an attached file readable here, for playing: answered with Ev::Media.
+    Media { key: String, meta: Att },
+    /// The connection's panel is open (or not): time the server more often.
+    Watch(bool),
     /// A request to the server as you: answered with Ev::Answer, with the
     /// same `what` and `note`.
     Api { what: &'static str, note: String, method: &'static str, path: String, body: Option<Json> },
@@ -132,6 +136,10 @@ pub enum Ev {
     ConnectFailed(String),
     Connected { domain: String, name: String, me: String },
     Dropped,
+    /// Where an attached file can be read, if it can.
+    Media(String, Option<String>),
+    /// How long the server took to answer (ms; None: it hasn't), and what protects the connection.
+    Ping(Option<f64>), Secure(crate::net::tls::Security),
     Left,
     Rooms(Vec<Room>),
     History { board: String, msgs: Vec<Msg> },
@@ -327,6 +335,8 @@ pub struct Core {
     /// What you're playing, and since when.
     game: (String, String),
     next_no: u64,
+    /// Someone's looking at how quickly the server answers.
+    watched: bool,
     queue: VecDeque<Queued>,
     sync_at: Option<Instant>,
     syncing: bool,
@@ -372,7 +382,7 @@ fn invite_links() {
 
 pub fn start(ui: Box<dyn Fn(Ev) + Send>) -> Sender<Cmd> {
     let (tx, rx) = channel();
-    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new(), voice: Default::default(), away: None, behind: false };
+    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, watched: false, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new(), voice: Default::default(), away: None, behind: false };
     std::thread::Builder::new().name("core".into()).spawn(move || core.run()).expect("no thread");
     tx
 }
@@ -432,6 +442,7 @@ impl Core {
         l.plugins_at = Some(Instant::now() + Duration::from_millis(200));
         let name = account::servers().into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(domain.clone());
         self.ui(Ev::Connected { domain, name, me });
+        self.secure();
         self.ui(Ev::Info(info));
         self.rooms();
         self.emojis();
@@ -522,6 +533,7 @@ impl Core {
                 let sealed = self.live.as_ref().is_some_and(|l| l.sealed_presence);
                 if sealed { self.live.as_mut().unwrap().presence_at = Instant::now() + Duration::from_millis(700); } else { let _ = self.send(jobj! { "type": "set_activity", "game": &self.game.0 }); }
             }
+            Cmd::Watch(on) => { self.watched = on; self.watch(); }
             Cmd::Say(j) => { if let Err(e) = self.send(j) { self.ui(Ev::Toast(capital(&e))); } }
             Cmd::Renamed(n) => if let Some(id) = &mut self.id { id.username = n; },
             Cmd::EditServer { old, domain, key, name } => {
@@ -558,10 +570,11 @@ impl Core {
             Cmd::List(what, a) => { let got = self.list_do(what, &a).map_err(|e| capital(&e)); self.ui(Ev::Answer { what: "list", note: what.into(), got }); self.look(); }
             Cmd::Presence(p) => { self.presence = p; if let Some(l) = &mut self.live { l.presence_at = Instant::now() + Duration::from_millis(500 + crypto::random_n::<1>()[0] as u64 * 8); } }
             Cmd::Ws(no, ev) => {
-                if self.away.as_ref().is_some_and(|l| l.no == no) { return self.behind(|s| match ev { ws::Event::Text(t) => if let Some(j) = Json::parse(&t) { s.message(&j) }, ws::Event::Closed => s.dropped() }); }
+                if self.away.as_ref().is_some_and(|l| l.no == no) { return self.behind(|s| match ev { ws::Event::Text(t) => if let Some(j) = Json::parse(&t) { s.message(&j) }, ws::Event::Pong(_) => {} ws::Event::Closed => s.dropped() }); }
                 if self.live.as_ref().is_none_or(|l| l.no != no) { return; } // a server switched away from
                 match ev {
                     ws::Event::Text(t) => if let Some(j) = Json::parse(&t) { self.message(&j) },
+                    ws::Event::Pong(ms) => self.ui(Ev::Ping(ms)),
                     ws::Event::Closed => self.dropped(),
                 }
             }
@@ -725,6 +738,7 @@ impl Core {
         });
         self.ui(Ev::Servers(account::servers()));
         self.ui(Ev::Connected { domain, name: title, me });
+        self.secure();
         self.ui(Ev::Info(info));
         self.announce();
         self.refresh_list();
@@ -738,6 +752,9 @@ impl Core {
         self.share_keys();
         Ok(())
     }
+
+    fn secure(&self) { if let Some(w) = self.live.as_ref().and_then(|l| l.ws.as_ref()) { self.ui(Ev::Secure(w.1.clone())); } self.watch(); }
+    fn watch(&self) { if let Some(w) = self.live.as_ref().and_then(|l| l.ws.as_ref()) { w.often(self.watched); } if let Some(w) = self.away.as_ref().and_then(|l| l.ws.as_ref()) { w.often(false); } }
 
     /// Tells the server how new your picture and profile are; it asks for
     /// them if it has older ones.
@@ -957,6 +974,10 @@ impl Core {
             Cmd::EmojiPicture(id) => { let _ = l.fetch.send(Fetch::Emoji(id)); }
             Cmd::Picture(u) => { let _ = l.fetch.send(Fetch::Picture(u, 0)); }
             Cmd::File { id, meta } => { let _ = l.fetch.send(Fetch::File(id, meta)); }
+            Cmd::Media { key, meta } => {
+                let f = crate::player::serve::Remote { base: l.http.base.clone(), token: l.http.token.clone(), url: meta.url.clone(), key: meta.key, size: meta.size.max(0) as u64 };
+                self.ui(Ev::Media(key, meta.url.starts_with("/api/files/").then(|| crate::player::serve::offer(f)).flatten()));
+            }
             Cmd::Save { id, meta, stop } => { let _ = l.fetch.send(Fetch::Save(id, meta, stop)); }
             Cmd::Sticker(id) => { let _ = l.fetch.send(Fetch::Sticker(id)); }
             Cmd::Web(u) => { std::thread::spawn(move || { let d = preview::fetch(&u, "Mozilla/5.0", Instant::now() + Duration::from_secs(20)).map(|r| r.1.body).unwrap_or_default(); emit(Ev::Web(u, d)); }); }

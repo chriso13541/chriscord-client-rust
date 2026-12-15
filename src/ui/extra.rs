@@ -9,6 +9,7 @@ pub struct Extra {
     // The first screen.
     pub gate: signin::Gate, pub keep: bool, pub waiting: Option<String>, pub stop: Arc<AtomicBool>, pub import: Option<std::path::PathBuf>,
     // The message box's suggestions, and plugins.
+    pub conn: conn::Conn, pub play: player::Player, /** Messages whose reactions are all shown. */ pub all_reactions: HashSet<String>,
     pub sug: suggest::Suggest, pub plugins: Vec<Json>, pub panels_at: HashMap<String, (String, Instant)>, pub plugin_at: f64, pub pop_scroll: f64, pub plugin_box: String,
     pub said: Option<plugins::Said>, pub asked: Option<(String, bool, Instant)>,
     pub notices: HashMap<String, Vec<Notice>>,

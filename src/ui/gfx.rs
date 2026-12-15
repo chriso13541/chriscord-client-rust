@@ -459,6 +459,25 @@ impl Gfx {
     /// What's drawn so far, to be put back with `paste`.
     pub fn copy(&self) -> Vec<u32> { self.px.borrow().clone() }
     pub fn paste(&self, p: &[u32]) { let mut px = self.px.borrow_mut(); if px.len() == p.len() { px.copy_from_slice(p); } }
+    /// A part of what's drawn so far (`a`, and whatever pixels it touches), to
+    /// be put back with `put`.
+    pub fn grab(&self, a: Rect) -> Vec<u32> {
+        let (x0, y0, x1, y1) = self.whole(a);
+        let px = self.px.borrow();
+        (y0..y1).flat_map(|y| px[y * self.pw as usize + x0..y * self.pw as usize + x1].iter().copied()).collect()
+    }
+    pub fn put(&self, a: Rect, p: &[u32]) {
+        let (x0, y0, x1, y1) = self.whole(a);
+        if x1 <= x0 || p.len() != (x1 - x0) * (y1 - y0) { return; }
+        let mut px = self.px.borrow_mut();
+        for (y, l) in (y0..y1).zip(p.chunks_exact(x1 - x0)) { px[y * self.pw as usize + x0..][..l.len()].copy_from_slice(l); }
+    }
+    fn whole(&self, a: Rect) -> (usize, usize, usize, usize) {
+        let k = self.scale;
+        let f = |v: f64, most: i32| v.clamp(0.0, most as f64) as usize;
+        let (x0, y0) = (f((a.x * k).floor(), self.pw), f((a.y * k).floor(), self.ph));
+        (x0, y0, f((a.right() * k).ceil(), self.pw).max(x0), f((a.bottom() * k).ceil(), self.ph).max(y0))
+    }
     /// Blurs the top of the window, down to `h`, by `by`.
     pub fn blur_top(&self, h: f64, by: f64) {
         let (w, n) = (self.pw as usize, ((h * self.scale).round() as usize).min(self.ph as usize));

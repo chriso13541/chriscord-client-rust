@@ -28,6 +28,11 @@
 - Animations: a picture flies out of the chat into the viewer and back, the search box grows
   and shrinks, side panels slide, and dialogs, menus, settings and screens fade. Appearance has
   a switch for it
+- Videos and sound playing in the chat: skipping, volume, fullscreen, and the same keys (Space or
+  K, ← →, J L, M, F). FFmpeg decodes them (see below); without one they're files to save
+- Who's behind a reaction, when it's pointed at; past fourteen of them the rest fold away
+- The connection: how quickly the server answers (now, lately, how steady, how many lost), and
+  what encrypts it, from the shield beside your name
 - Sending files: the + button, drag and drop, pasting; several at once, with progress, spoilers,
   retrying and the server's size limit. Encrypted here, names only in the message
 - The emoji picker with search and recents, a server's own emoji, the sticker picker
@@ -39,7 +44,7 @@
 - Unread channels and mention counts, a mention sound and its mute per server, typing, who's in
   each voice channel
 - Voice calls, end-to-end encrypted, with people on either client: joining, moving and leaving;
-  mute and deafen; who's talking; noise suppression (RNNoise), automatic volume and speech
+  mute and deafen; who's talking (and who already was when you came in); noise suppression (RNNoise), automatic volume and speech
   detection; input and output volume and devices, live; each person's volume, or muting them just for
   you; push to talk and the other keybinds from any window; a mic test; getting the call back
   after a drop; the code to compare. Keybinds don't work on macOS, and on Wayland only while an
@@ -58,7 +63,6 @@
 ## Not yet
 
 - **Camera and screen sharing**, yours or other people's. Their settings are there and saved
-- Video and audio playing in chat (they're files to save for now)
 - In the server's card: server settings, managing bots, and checking its version against the official ones
 - Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one
@@ -120,6 +124,24 @@ the desktop's. The background picture with the panels' tints on it is drawn once
 message layouts are kept after they've scrolled away, and a page of older messages is measured
 over several frames. Scrolling over a background picture, on two cores without a graphics
 card: 6 ms a frame at 1920 × 1080, 9 at 2560 × 1440, 18 to 20 at 3840 × 2160.
+
+## How videos play
+
+`src/player/` runs one FFmpeg for what's playing. It reads the file from a small server in the app
+(127.0.0.1, a random port and a random word in the address), which fetches the parts it asks for and
+decrypts them on the way: nothing's fetched whole and nothing decrypted touches the disk. It gives
+back pictures at the size they're shown, and sound over a connection of its own. The sound is the
+clock. Pausing stops FFmpeg; skipping starts another. Only its part of the window is drawn again for
+each picture. It may only open a list of ordinary formats, so a playlist dressed up as a video can't
+have it fetch from elsewhere.
+
+On two cores without a graphics card: 4 % of one for the app and 4 % for FFmpeg with a 640 × 360
+video in the chat; 5 and 31 for one of 1920 × 1080 at 60 a second, 27 and 52 for that in fullscreen
+at 1280 × 800.
+
+It wants an FFmpeg that reads `http` and writes `rawvideo` and `pcm_s16le`, as any ordinary build
+does: `ffmpeg` beside the app, then the one on the PATH, then the Go client's own. The Go client's
+Windows one is built without those three, so it can't be used as it is.
 
 ## Keeping it looking the same
 

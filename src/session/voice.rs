@@ -24,7 +24,8 @@ pub enum Stage { Joining, On, /** Lost, and trying to get it back. */ Back }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Now { pub board: String, /** Its name, its server, and that one's name. */ pub channel: String, pub domain: String, pub server: String, pub stage: Stage, /** Everyone in it should see the same one. */ pub code: String, pub with: Vec<(String, With)> }
 
-struct InCall { no: u64, board: String, call: Call, stage: Stage, answered: bool, try_at: Option<Instant>, tries: u32, /** It's worked at least once. */ ever: bool }
+struct InCall { no: u64, board: String, call: Call, stage: Stage, answered: bool, try_at: Option<Instant>, tries: u32, /** It's worked at least once. */ ever: bool,
+    /** Who was already talking when you came in (`listen`): when to look next, and how often each has been heard (255: the server's said). */ listen: Option<Instant>, until: Instant, heard: HashMap<String, u8> }
 #[derive(Default)]
 pub struct Voice { now: Option<InCall>, muted: bool, deaf: bool, devices: (String, String), test: Option<(Stream, Stream)>, shown: Option<Now> }
 
@@ -90,7 +91,7 @@ impl Core {
         let (no, tx) = (self.next_no, self.tx.clone());
         let mut call = Call::new(Crypt::new(board, &me, &id), Arc::new(move |e| { let _ = tx.send(Cmd::Call(no, e)); }));
         call.devices(&self.voice.devices.0, &self.voice.devices.1);
-        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false });
+        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false, listen: None, until: Instant::now(), heard: HashMap::new() });
         self.start_call(true);
         self.presence_soon();
         Ok(())
@@ -111,7 +112,7 @@ impl Core {
         crypt.lock().unwrap().people(&people);
         let hello = crypt.lock().unwrap().hello(&Known(self), false);
         self.pass(&board, vec![(None, hello)]);
-        if let Some(c) = &mut self.voice.now { c.answered = false; c.try_at = None; }
+        if let Some(c) = &mut self.voice.now { c.answered = false; c.try_at = None; let t = Instant::now(); c.listen = Some(t + Duration::from_millis(300)); c.until = t + Duration::from_secs(20); c.heard.clear(); }
         self.show_call();
     }
     fn pass(&self, board: &str, out: Vec<call::crypt::Out>) {
@@ -197,17 +198,38 @@ impl Core {
             }
         }
     }
-    pub(super) fn call_due(&self) -> Option<Instant> { let c = self.voice.now.as_ref()?; Some(c.try_at.map_or(Instant::now() + Duration::from_secs(3600), |t| t).min(c.call.crypt.lock().unwrap().next_due())) }
+    pub(super) fn call_due(&self) -> Option<Instant> { let c = self.voice.now.as_ref()?; Some(c.try_at.map_or(Instant::now() + Duration::from_secs(3600), |t| t).min(c.call.crypt.lock().unwrap().next_due()).min(c.listen.unwrap_or(Instant::now() + Duration::from_secs(3600)))) }
     pub(super) fn call_timers(&mut self) {
         // The call goes with its server.
         if self.voice.now.is_some() && self.live.is_none() { return self.hang_up(false); }
         let Some(c) = &self.voice.now else { return };
         let (crypt, board) = (c.call.crypt.clone(), c.board.clone());
         if c.try_at.is_some_and(|t| t <= Instant::now()) { if self.live.as_ref().is_some_and(|l| l.ws.is_some()) { self.start_call(false); } else { self.voice.now.as_mut().unwrap().try_at = None; } }
+        self.listen();
         if crypt.lock().unwrap().next_due() > Instant::now() { return; }
         let out = { let k = Known(self); let o = crypt.lock().unwrap().due(&k); o };
         if self.live.as_ref().is_some_and(|l| l.ws.is_some()) { self.pass(&board, out); }
         self.show_call();
+    }
+    /// Servers say when someone starts or stops talking; only newer ones tell
+    /// someone who's just joined who's in the middle of it. So for a while
+    /// after joining, anyone steadily loud that the server hasn't mentioned is
+    /// taken to be talking. (It does say when they stop.)
+    fn listen(&mut self) {
+        let Some(c) = &mut self.voice.now else { return };
+        if c.listen.is_none_or(|t| t > Instant::now()) { return; }
+        c.listen = (Instant::now() < c.until).then(|| Instant::now() + Duration::from_millis(200));
+        let board = c.board.clone();
+        let people = self.here(&board);
+        let me = self.live.as_ref().map(|l| l.me.clone()).unwrap_or_default();
+        let Some(c) = &mut self.voice.now else { return };
+        let mut on = vec![];
+        for u in people.into_iter().filter(|u| *u != me) {
+            let loud = audio::loudness(&u) > 0.24; // −38 dB
+            let n = c.heard.entry(u.clone()).or_default();
+            *n = match *n { 255 => 255, _ if !loud => 0, 3 => { on.push(u); 255 } n => n + 1 };
+        }
+        for u in on { self.ui(Ev::Speaking(u, true)); }
     }
     /// The connection to the server's back: so is the call.
     pub(super) fn call_again(&mut self) {
@@ -255,7 +277,7 @@ impl Core {
             }
             "voice_mute_state" => { l.calls.mutes.insert(j.s("username"), (j.b("muted"), j.b("deafened"))); let s = l.calls.clone(); self.ui(Ev::Voice(s)); }
             "voice_status_snapshot" => { for m in j.get("statuses").arr() { l.calls.mutes.insert(m.s("username"), (m.b("muted"), m.b("deafened"))); } let s = l.calls.clone(); self.ui(Ev::Voice(s)); }
-            "voice_speaking" => if j.get("username").str() != l.me { self.ui(Ev::Speaking(j.s("username"), j.b("speaking"))); },
+            "voice_speaking" => if j.get("username").str() != l.me { if let Some(c) = &mut self.voice.now { c.heard.insert(j.s("username"), 255); } self.ui(Ev::Speaking(j.s("username"), j.b("speaking"))); },
             "voice_e2ee" => {
                 let Some(c) = self.voice.now.as_ref().filter(|_| here) else { return };
                 let (crypt, board) = (c.call.crypt.clone(), c.board.clone());
