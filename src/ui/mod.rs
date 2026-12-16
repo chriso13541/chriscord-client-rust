@@ -98,7 +98,7 @@ pub struct Hit { at: Rect, act: Act, cursor: Cursor, tip: std::borrow::Cow<'stat
 
 #[derive(PartialEq, Clone, Copy)]
 enum Screen { Gate, Servers, Chat }
-pub enum Dialog { Add, Forget(usize), Delete(String), Picture(String), Plugin(String), Downloads, Stickers, Custom, /** What to share. */ Share, /** The card about the server. */ Server, /** The signed member list; making an invite. */ List, Invite,
+pub enum Dialog { Add, Forget(usize), Delete(String), Picture(String), Plugin(String), Downloads, Stickers, Custom, /** What to share. */ Share, /** The card about the server. */ Server, /** Who's left it. */ Gone, /** The signed member list; making an invite. */ List, Invite,
     /// The emoji picker: for reacting to a message, or the box; where the mouse was.
     Emoji(Option<String>, (f64, f64)),
     Ask(Box<menu::Ask>), Profile(String, Rect, profile::Place), Programs, Text(String, String),
@@ -397,7 +397,14 @@ impl App {
                 ("manage", Ok(j)) => self.managing(&note, &j),
                 ("claim", Ok(_)) => { self.profiles.remove(&note); }
                 ("ask" | "edit-server", Ok(_)) => { if matches!(self.dialog, Some(Dialog::Ask(_))) { self.act(Act::CloseDialog); } if what == "ask" && !note.is_empty() { self.toast(note); } }
-                ("ask" | "edit-server", Err(e)) => { self.error = e.clone(); if let Some(Dialog::Ask(q)) = &mut self.dialog { q.busy = false; } else { self.toast(e); } }
+                ("leave-server", Ok(_)) => {
+                    let name = std::mem::take(&mut self.name);
+                    self.dialog = None;
+                    if self.is_auto(&note) { let slug = self.slug.clone(); self.prefs.at("auto_join").remove(&slug); self.save_prefs(); }
+                    self.toast(format!("You left {name}"));
+                }
+                ("departed", got) => { self.x.gone = Some(got); }
+                ("ask" | "edit-server" | "leave-server", Err(e)) => { self.error = e.clone(); if let Some(Dialog::Ask(q)) = &mut self.dialog { q.busy = false; } else { self.toast(e); } }
                 (_, Ok(_)) => if !note.is_empty() { self.toast(note) },
                 (_, Err(e)) => { let mut c = e.chars(); let e = c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()); self.toast(e) }
             },
@@ -535,7 +542,7 @@ impl App {
         self.media_clear();
         self.x.list.page = Default::default();
         self.x.info = Json::Null;
-        self.chans.clear(); self.rooms.clear(); self.unread.clear(); self.people = People::default(); self.voice.clear(); self.calls = Default::default(); self.typing.clear(); self.pics.clear(); self.files.clear();
+        self.chans.clear(); self.rooms.clear(); self.unread.clear(); self.people = People::default(); self.voice.clear(); self.calls = Default::default(); self.typing.clear(); self.pics.clear(); self.x.large.clear(); self.files.clear();
         (self.reply, self.editing, self.offline, self.status) = (None, None, false, "online");
         self.win.title("Chriscord Rust");
         (self.server_theme, self.server_pic) = (Json::Null, None);
@@ -872,7 +879,8 @@ impl App {
         self.x.res.open = false;
         match &self.dialog {
             Some(Dialog::Picture(_)) => { if self.view_fresh() { return; } let m = self.mouse; return self.view_zoom(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, m); }
-            Some(Dialog::Plugin(_) | Dialog::Downloads | Dialog::List | Dialog::Share) => { self.x.pop_scroll = (self.x.pop_scroll - d).max(0.0); self.dirty = true; return; }
+            None if self.screen == Screen::Servers && self.set.is_none() && !self.x.old.is_empty() => { self.x.pop_scroll = (self.x.pop_scroll - d).max(0.0); self.dirty = true; return; }
+            Some(Dialog::Plugin(_) | Dialog::Downloads | Dialog::List | Dialog::Share | Dialog::Gone) => { self.x.pop_scroll = (self.x.pop_scroll - d).max(0.0); self.dirty = true; return; }
             Some(Dialog::Profile(..) | Dialog::Server) => { self.x.card_scroll = (self.x.card_scroll - d).max(0.0); self.dirty = true; return; }
             Some(Dialog::Stickers) => { self.picker_scroll = (self.picker_scroll - d).max(0.0); self.dirty = true; return; }
             _ => {}
@@ -917,7 +925,7 @@ impl App {
             if self.search_key(k) || self.suggest_key(k, m) { return; }
         }
         if self.screen == Screen::Gate && self.dialog.is_none() { match k { K::Tab => return self.gate_tab(m.shift), K::Enter => return self.act(Act::GateGo), _ => {} } }
-        if self.set.is_some() || matches!(self.dialog, Some(Dialog::Ask(_) | Dialog::Profile(..) | Dialog::Server | Dialog::List | Dialog::Invite | Dialog::Custom | Dialog::Text(..) | Dialog::Token { .. })) { match k {
+        if self.set.is_some() || matches!(self.dialog, Some(Dialog::Ask(_) | Dialog::Profile(..) | Dialog::Server | Dialog::List | Dialog::Gone | Dialog::Invite | Dialog::Custom | Dialog::Text(..) | Dialog::Token { .. })) { match k {
             K::Esc => { self.dirty = true; match &mut self.set { _ if self.dialog.is_some() => { if !matches!(self.dialog, Some(Dialog::Token { ok: false, .. })) { self.act(Act::CloseDialog); } } Some(s) if s.picking.is_some() => { s.picking = None; self.focus(None); } Some(s) if s.crop.is_some() => s.crop = None, _ => self.close_settings() } return; }
             K::Enter if matches!(self.dialog, Some(Dialog::Ask(_))) => return self.act(Act::AskGo),
             K::Enter if matches!(self.dialog, Some(Dialog::Custom)) => return self.act(Act::Do("custom-save", String::new())),

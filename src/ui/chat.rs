@@ -449,15 +449,17 @@ impl App {
     /// Draws a message (or, with `on` false, only works out its height).
     fn paint_msg(&mut self, m: &Msg, grouped: bool, x: f64, y: f64, w: f64, on: bool) -> f64 {
         let (bx, bw) = (x + 56.0, w - 64.0);
-        if m.kind == "join" {
+        if m.system() {
             if on {
                 // One of a few lines, picked by the message's id so everyone sees the same.
                 let n = self.display(&m.user);
                 let i = m.id.encode_utf16().map(|c| c as usize).sum::<usize>() % 5;
-                let t = [format!("{n} joined the server."), format!("Welcome, {n}! Say hi."), format!("{n} just showed up."), format!("Everyone welcome {n}!"), format!("{n} hopped into the server.")][i].clone();
+                let left = m.kind == "leave";
+                let t = if left { [format!("{n} left the server."), format!("{n} has left."), format!("{n} headed out."), format!("{n} said goodbye."), format!("{n} left. See you around!")] }
+                    else { [format!("{n} joined the server."), format!("Welcome, {n}! Say hi."), format!("{n} just showed up."), format!("Everyone welcome {n}!"), format!("{n} hopped into the server.")] }[i].clone();
                 let s = t.find(&n).unwrap_or(0);
                 let l = self.g.layout(&t, st(14.72, 400).max(bw - 70.0), &[(s..s + n.len(), Mark::Bold), (s..s + n.len(), Mark::Color(strong()))]);
-                self.g.icon("arrow_forward", x + 17.0, y + 6.0, 18.0, GREEN);
+                self.g.icon(if left { "logout" } else { "arrow_forward" }, x + 17.0, y + 6.0, 18.0, if left { RED } else { GREEN });
                 self.g.draw(&l, bx, y + 15.0 - l.h / 2.0, muted());
                 self.g.textc(&util::clock_time(m.at), bx + l.w + 8.0, y + 15.5, st(11.52, 400), muted());
             }

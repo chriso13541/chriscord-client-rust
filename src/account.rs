@@ -230,11 +230,18 @@ pub fn old_servers(slug: &str) -> Vec<Server> { old_left(slug).iter().map(|j| Se
 /// Adds those of them that are this account's, join keys and all.
 pub fn take_old_servers(slug: &str, which: &[String]) {
     let mut v = servers_json(slug);
-    v.extend(old_left(slug).into_iter().filter(|s| which.contains(&s.s("domain"))));
+    // (The name with one is of whoever last joined it, maybe not this account:
+    // it's filled in on connecting.)
+    v.extend(old_left(slug).into_iter().filter(|s| which.contains(&s.s("domain"))).map(|mut s| { s.set("last_username", ""); s }));
     save_servers(slug, v);
+    no_old_servers(slug); // (those not chosen are some other account's)
 }
-/// None of them are: this account isn't asked again (the others still are).
-pub fn no_old_servers(slug: &str) { if servers_path(slug).is_some() { let _ = util::write_atomic(&not_mine(slug), b"1"); } }
+/// None of the rest are: this account isn't asked again. Once none will be,
+/// the old list goes: it has join keys in it, and no more use.
+pub fn no_old_servers(slug: &str) {
+    if servers_path(slug).is_none() || util::write_atomic(&not_mine(slug), b"1").is_err() { return; }
+    if list().iter().all(|a| not_mine(&a.slug).exists()) { let _one = FILES.lock().unwrap_or_else(|e| e.into_inner()); let _ = std::fs::remove_file(old_path()); }
+}
 
 pub fn servers(slug: &str) -> Vec<Server> { servers_json(slug).iter().map(server).collect() }
 fn server(j: &Json) -> Server {
@@ -295,14 +302,16 @@ fn own_lists() {
     // Chosen from the old list: with its key. One that's there by another address isn't offered.
     take_old_servers("bbbb", &["c.net".into(), "nowhere".into()]);
     assert_eq!(servers("bbbb").iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["key-https://b.net", "key-c.net"]);
-    note_server("bbbb", "http://D.net/", "k", "D", "bob");
-    assert_eq!(names(old_servers("bbbb")), "a.net");
-    no_old_servers("bbbb");
-    assert_eq!((names(old_servers("bbbb")), names(old_servers("aaaa"))), ("".into(), "a.net https://b.net c.net".into()));
+    note_server("aaaa", "http://C.net/", "k", "C", "ann");
+    assert_eq!((names(old_servers("bbbb")), names(old_servers("aaaa"))), ("".into(), "a.net https://b.net".into()));
     // Nobody signed in: nothing, and nothing written.
     save_servers("", vec![one("x", "")]); save_servers("../x", vec![one("x", "")]);
     assert!(servers("").is_empty() && old_servers("").is_empty() && !d.join("servers.json").exists() && !d.join("x").exists());
     assert_eq!(std::fs::read_to_string(d.join("chriscord_servers.json")).unwrap(), old, "the old list's left alone");
+    // …until they've all chosen.
+    no_old_servers("aaaa");
+    assert!(!d.join("chriscord_servers.json").exists());
+    util::write_atomic(&d.join("chriscord_servers.json"), old.as_bytes()).unwrap();
     // The only account here: all of them are its own.
     std::fs::remove_dir_all(d.join("accounts")).unwrap(); acc("cccc", "cat");
     assert_eq!(servers("cccc").len(), 4);

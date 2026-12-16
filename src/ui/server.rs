@@ -107,7 +107,7 @@ impl App {
             self.g.textc(&format!("Owned by {who}"), bx + 18.0, cy + 8.0, st(12.8, 400).max(w - 18.0), muted());
             cy += 30.0;
         }
-        for (t, ic, what) in [("Invite people", "person_add", "list-invite"), ("Member list", "verified_user", "list-open")] {
+        for (t, ic, what) in [("Invite people", "person_add", "list-invite"), ("Member list", "verified_user", "list-open"), ("Who’s left", "person_remove", "gone")] {
             if what == "list-invite" && !self.can(super::menu::perm::INVITE) { continue; }
             let b = r(bx, cy, w, 34.0);
             let todo = what == "list-open" && (self.x.list.page.yours > 0 || self.x.list.page.state == "none" || !self.warning.is_empty());
@@ -144,6 +144,71 @@ impl App {
             }
             cy += h;
         }
+        // The way out, at the bottom.
+        cy += 14.0;
+        self.g.rect(r(bx, cy, w, 1.0), line());
+        cy += 13.0;
+        let mine = !owner.is_empty() && owner == self.me;
+        let b = r(bx, cy, w, 34.0);
+        let hot = !mine && self.hot(b);
+        self.g.round(b, 6.0, if mine { bg1() } else if hot { lighten(RED) } else { RED });
+        let l = self.g.layout("Leave Server", st(13.6, 600), &[]);
+        let (lx, c) = (b.mid().0 - (l.w + 24.0) / 2.0, if mine { fade(muted(), 0.6) } else { WHITE });
+        self.g.icon("logout", lx, b.mid().1 - 8.0, 16.0, c);
+        self.g.draw(&l, lx + 24.0, b.mid().1 - l.h / 2.0, c);
+        cy += 34.0;
+        if mine {
+            let l = self.g.layout("You own this server — hand the crown to someone else in the admin panel first.", st(12.3, 400).wrap(w, 17.0), &[]);
+            self.g.draw(&l, bx, cy + 8.0, muted());
+            cy += l.h + 8.0;
+        } else if on { self.hit(b, Act::Do("leave", String::new()), Cursor::Hand, ""); }
         cy - y + 16.0
+    }
+
+    pub fn ask_leave(&mut self) {
+        let call = if self.in_call_here() { " — your call on it ends" } else { "" };
+        let list = if self.x.list.page.state == "active" { ", and to be approved on the signed member list again" } else { "" };
+        self.ask(super::menu::Ask { what: "leave-server", title: format!("Leave {}?", self.name), go: "Leave Server", danger: true,
+            text: format!("You’ll be taken off its member list and it comes off your server list{call}. Your messages stay. To come back you’ll need its join key or a new invite{list}."), ..Default::default() }, &[]);
+    }
+
+    /// Who's left, or been removed, newest first: kept by the server until they're back.
+    pub fn paint_gone(&mut self, a: Rect) {
+        let w = 440f64.min(a.w - 40.0);
+        let rows = match &self.x.gone { Some(Ok(j)) => j.arr().to_vec(), _ => vec![] };
+        let said = match &self.x.gone {
+            None => "Loading…".to_string(),
+            Some(Err(e)) if e.contains("needs updating") => "This server doesn’t keep track of who’s left yet — it needs updating.".into(),
+            Some(Err(e)) => format!("Couldn’t get the list: {e}"),
+            Some(Ok(_)) if rows.is_empty() => "Nobody’s left since the server started keeping track.".into(),
+            _ => String::new(),
+        };
+        let l = self.g.layout(&said, st(14.4, 400).wrap(w - 60.0, 20.0), &[]);
+        let tall = if rows.is_empty() { l.h + 12.0 } else { rows.len() as f64 * 50.0 };
+        let v = tall.min((a.h * 0.55).max(100.0));
+        let b = r((a.mid().0 - w / 2.0).floor(), (a.mid().1 - (v + 96.0) / 2.0).floor(), w, v + 96.0);
+        self.g.round(b, 12.0, bg1());
+        self.g.border(b, 12.0, 1.0, line());
+        self.hit(b, Act::None, Cursor::Arrow, "");
+        self.g.text(&format!("Who’s left {}", self.name), b.x + 30.0, b.y + 24.0, st(19.2, 700).max(w - 100.0), strong());
+        self.tool("close", r(b.right() - 48.0, b.y + 20.0, 30.0, 30.0), 20.0, muted(), Act::CloseDialog, "Close");
+        let v = r(b.x + 22.0, b.y + 70.0, w - 44.0, v);
+        if rows.is_empty() { self.g.draw(&l, b.x + 30.0, v.y, muted()); return; }
+        self.x.pop_scroll = self.x.pop_scroll.clamp(0.0, (tall - v.h).max(0.0));
+        let at = self.x.pop_scroll;
+        self.g.push(v);
+        for (i, j) in rows.iter().enumerate() {
+            let q = r(v.x, v.y + i as f64 * 50.0 - at, v.w, 48.0);
+            if q.bottom() < v.y || q.y > v.bottom() { continue; }
+            if self.hot(q) { self.g.round(q, 6.0, bg2()); }
+            let left = j.get("how").str() == "left";
+            self.g.text(j.get("username").str(), q.x + 8.0, q.y + 5.0, st(14.72, 600).max(q.w - 130.0), strong());
+            self.g.text(&j.get("fingerprint").str().chars().take(16).collect::<String>(), q.x + 8.0, q.y + 26.0, st(11.5, 400), muted());
+            let end = |s: &App, t: &str, y: f64, z: Style, c: Col| { let l = s.g.layout(t, z, &[]); s.g.draw(&l, q.right() - 12.0 - l.w, y, c); };
+            end(self, if left { "Left" } else { "Removed" }, q.y + 7.0, st(12.0, 700), if left { ink() } else { RED });
+            end(self, &util::parse_time(j.get("left_at").str()).map(util::short_date).unwrap_or_default(), q.y + 25.0, st(12.0, 400), muted());
+        }
+        self.g.pop();
+        if tall > v.h + 1.0 { let k = (v.h * v.h / tall).max(30.0); self.g.round(r(b.right() - 9.0, v.y + (v.h - k) * at / (tall - v.h), 5.0, k), 2.5, bg3()); }
     }
 }

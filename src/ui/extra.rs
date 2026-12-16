@@ -17,6 +17,8 @@ pub struct Extra {
     pub icons: HashMap<String, Pic>,
     pub res: results::Results,
     /// Servers from when every account here shared a list, and the ones that aren't this one's.
+    /// People's pictures for their tiles in a call; and who's left this server, once it's said.
+    pub large: HashMap<String, Pic>, pub gone: Option<Result<Json, String>>,
     pub old: Vec<crate::account::Server>, pub old_off: std::collections::HashSet<String>,
     /// The status being written: its emoji, when it ends.
     pub custom: (String, &'static str),

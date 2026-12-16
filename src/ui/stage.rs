@@ -178,7 +178,7 @@ impl App {
         let mut tiles = self.stage_tiles();
         let s = &mut self.x.stage;
         s.top = a.y;
-        if tiles.is_empty() { s.focus.clear(); return 0.0; }
+        if tiles.is_empty() { s.focus.clear(); self.x.large.clear(); return 0.0; }
         s.focus.retain(|f| tiles.iter().any(|t| t.id == *f));
         let (view, folded) = (s.view, s.folded && !s.view);
         // The focused ones first, in the order they were picked.
@@ -241,7 +241,7 @@ impl App {
             self.g.rect(a, c.unwrap_or(avatar_colour(&t.user)));
             self.g.rect(a, if c.is_some() { 0x0000001a } else { 0x00000047 });
             let s = (a.h * 0.42).round();
-            self.face(&t.user.clone(), r(a.mid().0 - s / 2.0, a.mid().1 - s / 2.0, s, s), s * 0.42, 1.0, hot);
+            self.large_face(&t.user.clone(), r(a.mid().0 - s / 2.0, a.mid().1 - s / 2.0, s, s), s * 0.42);
         } else if !watched {
             self.g.shade(a, 0.0, rgb(0x232a36), rgb(0x0b0d11), true);
             let (cx, cy) = a.mid();
@@ -383,8 +383,9 @@ impl App {
         self.g.rect(r(a.x, a.bottom() - 1.0, a.w, 1.0), line());
         let n = self.call.as_ref().map(|c| c.channel.clone()).unwrap_or_default();
         self.g.icon("volume_up", a.x + 16.0, cy - 10.0, 20.0, muted());
-        self.g.textc(&n, a.x + 44.0, cy, st(16.0, 700).max(a.w - 160.0), strong());
-        self.call_switch(a.right() - 12.0, cy);
+        let x = self.call_switch(a.right() - 12.0, cy);
+        let x = if x - a.x > 260.0 { self.plugin_bar(x - 6.0, cy) } else { x };
+        self.g.textc(&n, a.x + 44.0, cy, st(16.0, 700).max((x - a.x - 54.0).max(20.0)), strong());
     }
     /// Between the chat and the call; gives where it begins.
     pub fn call_switch(&mut self, right: f64, cy: f64) -> f64 {

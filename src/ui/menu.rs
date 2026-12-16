@@ -124,7 +124,7 @@ impl App {
 
     pub fn message_menu(&mut self, id: &str, over: &[Act], link: Option<String>) -> Vec<Item> {
         let Some(m) = self.msg(id).cloned() else { return vec![] };
-        if m.kind == "join" { return vec![]; }
+        if m.system() { return vec![]; }
         let own = m.user == self.me;
         let (mut v, mut on_file) = (vec![], false);
         for a in over { match a {
@@ -379,6 +379,7 @@ impl App {
             }
             "join-invite" => { self.act(Act::CloseDialog); self.joining = session::invite(&arg).map(|i| i.base).unwrap_or_default(); self.send(Cmd::Connect { domain: arg, key: String::new() }); }
             "kick" | "ban" => self.api("ask", format!("{arg} was {}.", if what == "ban" { "banned" } else { "kicked" }), "POST", format!("/api/members/{seg}/kick"), Some(jobj! { "ban": what == "ban", "reason": a })),
+            "leave-server" => self.send(Cmd::LeaveServer),
             "edit-server" => self.send(Cmd::EditServer { old: arg, domain: b, key: c, name: a }),
             "emoji-rename" => self.api("ask", "", "PATCH", format!("/api/emojis/{seg}"), Some(jobj! { "name": a, "hidden": false })),
             "emoji-drop" => self.api("ask", "", "DELETE", format!("/api/emojis/{seg}"), None),

@@ -41,7 +41,7 @@ impl App {
             let tw = w - 76.0 - 150.0;
             self.g.text(&s.name, x + 76.0, y + 17.0, st(16.0, 700).max(tw), strong());
             self.g.text(&s.domain, x + 76.0, y + 38.5, st(12.48, 400).max(tw), muted());
-            self.g.text(&format!("@{}", s.user), x + 76.0, y + 55.0, st(12.0, 400).max(tw), accent());
+            if !s.user.is_empty() { self.g.text(&format!("@{}", s.user), x + 76.0, y + 55.0, st(12.0, 400).max(tw), accent()); }
             let joining = self.joining == s.domain;
             self.button(if joining { "Joining…" } else { "Connect" }, r(c.right() - 90.0, y + 31.0, 71.0, 25.0), 12.48, if joining { accent_dim() } else { accent() }, WHITE, Act::Join(i));
             let d = r(c.right() - 132.0, y + 31.0, 36.0, 25.0);
@@ -74,9 +74,12 @@ impl App {
     /// Servers from before each account had its own list: which are this one's?
     fn old_box(&mut self, x: f64, y: f64, w: f64, room: f64) -> f64 {
         let l = self.g.layout("Servers from before this update. Each account now keeps its own server list. Tick the ones that are this account’s to add them back.", st(14.08, 400).wrap(w - 28.0, 19.5), &[(0..32, Mark::Bold)]);
-        let old = self.old_shown(room - l.h - 80.0);
-        let more = self.x.old.len() - old.len();
-        let h = 12.0 + l.h + 10.0 + old.len() as f64 * 29.0 + if more > 0 { 20.0 } else { 0.0 } + 10.0 + 28.0 + 12.0;
+        let all = self.x.old.len();
+        let n = (((room - l.h - 60.0) / 29.0) as usize).clamp(2, 8).min(all);
+        let first = ((self.x.pop_scroll / 29.0).round() as usize).min(all - n);
+        self.x.pop_scroll = self.x.pop_scroll.min((all - n) as f64 * 29.0);
+        let old = self.x.old[first..first + n].to_vec();
+        let h = 12.0 + l.h + 10.0 + n as f64 * 29.0 + 10.0 + 28.0 + 12.0;
         let b = r(x, y, w, h);
         self.g.round(b, 10.0, bg2());
         self.g.border(b, 10.0, 1.0, accent());
@@ -92,15 +95,13 @@ impl App {
             self.hit(r(x + 10.0, at - 4.0, w - 20.0, 28.0), act, Cursor::Hand, "");
             at += 29.0;
         }
-        if more > 0 { self.g.text(&format!("…and {more} more after these"), x + 42.0, at, st(12.5, 400), muted()); at += 20.0; }
+        if all > n { let v = n as f64 * 29.0; let k = (v * n as f64 / all as f64).max(24.0); self.g.round(r(b.right() - 8.0, at - v + (v - k) * first as f64 / (all - n) as f64, 4.0, k), 2.0, bg3()); }
         let (add, none) = (r(x + w - 14.0 - 148.0, at + 6.0, 148.0, 28.0), r(x + w - 14.0 - 148.0 - 8.0 - 112.0, at + 6.0, 112.0, 28.0));
         self.button("None are mine", none, 12.48, bg3(), ink(), Act::Do("old-none", String::new()));
-        let any = old.iter().any(|s| !self.x.old_off.contains(&s.domain));
-        self.button("Add to this account", add, 12.48, if any { accent() } else { accent_dim() }, WHITE, Act::Do("old-add", old.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join("\n")));
+        let any = self.x.old.iter().any(|s| !self.x.old_off.contains(&s.domain));
+        self.button("Add to this account", add, 12.48, if any { accent() } else { accent_dim() }, WHITE, Act::Do("old-add", self.x.old.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join("\n")));
         h
     }
-    /// As many as there's room for: the rest are asked about after these.
-    fn old_shown(&self, room: f64) -> Vec<crate::account::Server> { let n = ((room / 29.0) as usize).max(2); self.x.old.iter().take(n).cloned().collect() }
     pub fn old_do(&mut self, what: &str, arg: &str) -> bool {
         match what {
             "old-tick" => if !self.x.old_off.remove(arg) { self.x.old_off.insert(arg.into()); },
@@ -145,6 +146,7 @@ impl App {
             Dialog::Ask(q) => return self.paint_ask(q, a),
             Dialog::Programs => return self.paint_programs(a),
             Dialog::Share => return self.paint_share(a),
+            Dialog::Gone => return self.paint_gone(a),
             Dialog::Token { title, text, token, link, saved, ok } => return self.paint_token(title, text, token, link, saved, *ok, a),
             Dialog::Text(name, t) => return self.paint_text(name, t, a),
             Dialog::Custom => return self.paint_custom(a),

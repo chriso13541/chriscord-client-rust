@@ -49,7 +49,7 @@ impl App {
         let name = |d: &Dialog| match d {
             Dialog::Picture(k) => format!("Picture {k}"), Dialog::Profile(u, ..) => format!("Profile {u}"), Dialog::Plugin(p) => format!("Plugin {p}"),
             Dialog::Add => "Add".into(), Dialog::Forget(_) => "Forget".into(), Dialog::Delete(_) => "Delete".into(), Dialog::Downloads => "Downloads".into(), Dialog::Stickers => "Stickers".into(), Dialog::Custom => "Custom".into(), Dialog::Server => "Server".into(), Dialog::List => "List".into(), Dialog::Invite => "Invite".into(),
-            Dialog::Emoji(..) => "Emoji".into(), Dialog::Ask(_) => "Ask".into(), Dialog::Programs => "Programs".into(), Dialog::Share => "Share".into(), Dialog::Text(..) => "Text".into(), Dialog::Token { .. } => "Token".into(),
+            Dialog::Emoji(..) => "Emoji".into(), Dialog::Ask(_) => "Ask".into(), Dialog::Programs => "Programs".into(), Dialog::Gone => "Gone".into(), Dialog::Share => "Share".into(), Dialog::Text(..) => "Text".into(), Dialog::Token { .. } => "Token".into(),
         };
         let chat = self.screen == Screen::Chat && self.set.is_none();
         Scene {
@@ -182,7 +182,7 @@ impl App {
 
 /// A picture that's come, and what it's for.
 #[derive(Debug)]
-pub enum Slot { File(String), View(String), Web(String), Sticker(String), Emoji(String), /** Someone's, kept still; and the same, animated. */ Still(String), Face(String), Banner(String), /** A server's: when it was set, and whose. */ Server(String) }
+pub enum Slot { File(String), View(String), Web(String), Sticker(String), Emoji(String), /** Someone's, kept still; and the same, animated. */ Still(String), Face(String), /** For their tile in a call. */ Large(String), Banner(String), /** A server's: when it was set, and whose. */ Server(String) }
 
 /// Gives memory that's been let go of back to the system. Linux's C library
 /// would keep what a big photo needed while it was unpacked, for good.
@@ -204,6 +204,7 @@ impl App {
                 let i = match &what {
                     Slot::View(_) => Image::decode(&d, 6000.0).map(|i| { let (w, h) = (i.full.0.max(1) as f64, i.full.1.max(1) as f64); let f = popups::fit(stage, k, w, h) * k; i.nimble().ready(w * f, h * f) }),
                     Slot::Still(_) => Image::still(&d, 160.0),
+                    Slot::Large(_) => Image::still(&d, 640.0),
                     Slot::File(_) | Slot::Web(_) => Image::decode(&d, 1400.0).map(Image::nimble),
                     Slot::Banner(_) => Image::decode(&d, 680.0),
                     Slot::Server(_) => Image::decode(&d, 1000.0),
@@ -231,6 +232,7 @@ impl App {
             Slot::Emoji(id) => { if i.is_none() { self.remeasure(&id); } self.emoji_pics.insert(id, pic(i)); }
             Slot::Still(u) => { self.pics.insert(u, pic(i)); }
             Slot::Face(u) => { self.x.faces.insert(u, (pic(i), Instant::now())); }
+            Slot::Large(u) => { self.x.large.insert(u, pic(i)); }
             Slot::Server(n) => self.got_banner(&n, i),
             Slot::Banner(u) => if let Some(p) = self.profiles.get_mut(&u) { p.banner = i; },
         }
@@ -243,6 +245,7 @@ impl App {
     pub fn got_face(&mut self, u: String, d: Vec<u8>) {
         let moves = moving::moves(&d);
         if moves && matches!(self.x.faces.get(&u), Some((Pic::Asked, _))) { self.unpack(Slot::Face(u.clone()), d.clone()); } else { self.x.faces.remove(&u); }
+        if self.x.large.contains_key(&u) { self.unpack(Slot::Large(u.clone()), d.clone()); }
         if moves { self.x.lively.insert(u.clone()); } else { self.x.lively.remove(&u); }
         self.unpack(Slot::Still(u), d);
     }
@@ -252,7 +255,15 @@ impl App {
         let me = self.me.clone();
         self.pics.insert(me.clone(), Pic::Got(i));
         self.x.faces.remove(&me);
+        if self.x.large.contains_key(&me) { self.unpack(Slot::Large(me.clone()), d.clone()); }
         if moving::moves(&d) { self.x.lively.insert(me.clone()); self.x.faces.insert(me.clone(), (Pic::Asked, Instant::now())); self.unpack(Slot::Face(me), d); } else { self.x.lively.remove(&me); }
+    }
+    /// Someone's picture, large and never playing: in their tile in a call.
+    /// (The usual one's made for a place a quarter the size.)
+    pub fn large_face(&mut self, u: &str, a: Rect, font: f64) {
+        if let Some(Pic::Got(i)) = self.x.large.get(u) { return self.g.image(i, a, a.w / 2.0, 1.0); }
+        if !self.x.large.contains_key(u) && self.screen == Screen::Chat { self.x.large.insert(u.into(), Pic::Asked); self.send(Cmd::Picture(u.into())); }
+        self.avatar(u, a.x, a.y, a.w, font, 1.0);
     }
     /// Someone's picture, playing while `on`.
     pub fn face(&mut self, u: &str, a: Rect, font: f64, alpha: f64, on: bool) {

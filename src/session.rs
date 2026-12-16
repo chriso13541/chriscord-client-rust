@@ -51,6 +51,8 @@ pub enum Cmd {
     Connect { domain: String, key: String },
     Disconnect,
     RemoveServer(String),
+    /// Leaves the server on screen for good.
+    LeaveServer,
     /// Of the servers every account here shared: these are this one's (None: none are).
     OldServers(Option<Vec<String>>),
     Open(String),
@@ -260,6 +262,10 @@ pub struct Msg {
     pub author_kind: String,
     pub unverified: bool, pub imported_name: String,
     pub preview: Option<Preview>,
+}
+impl Msg {
+    /// Said by the server: someone's joined, or left.
+    pub fn system(&self) -> bool { matches!(self.kind.as_str(), "join" | "leave") }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -548,6 +554,22 @@ impl Core {
             Cmd::Disconnect => { if self.in_call() && self.away.is_none() { self.away = self.live.take(); } self.live = None; self.ui(Ev::Left); self.show_servers(); }
             Cmd::OldServers(which) => {
                 match which { Some(v) => account::take_old_servers(self.slug(), &v), None => account::no_old_servers(self.slug()) }
+                self.show_servers();
+                self.cmd(Cmd::Sync);
+            }
+            Cmd::LeaveServer => {
+                let Some(l) = &mut self.live else { return };
+                let domain = l.domain.clone();
+                if let Err(e) = l.http.json("POST", "/api/leave", Some(&jobj! {})) {
+                    let why = if e.status() == 404 { "this server needs updating before you can leave it — you can still remove it from your list".into() } else { e.msg };
+                    return self.ui(Ev::Answer { what: "leave-server", note: domain, got: Err(capital(&why)) });
+                }
+                // (It says we've been taken off, too, but by then it's gone from here.)
+                if self.in_call() { self.hang_up(false); }
+                self.live = None;
+                account::remove_server(self.slug(), &domain);
+                self.ui(Ev::Answer { what: "leave-server", note: domain, got: Ok(Json::Null) });
+                self.ui(Ev::Left);
                 self.show_servers();
                 self.cmd(Cmd::Sync);
             }
@@ -1146,6 +1168,7 @@ impl Core {
             "kicked" => {
                 let why = j.s("reason");
                 self.live = None;
+                if j.b("left") { return self.ui(Ev::ConnectFailed("You left this server on another computer".into())); }
                 self.ui(Ev::ConnectFailed(format!("You were {} this server{}", if j.b("banned") { "banned from" } else { "removed from" }, if why.is_empty() { String::new() } else { format!(": {why}") })));
             }
             _ => {}

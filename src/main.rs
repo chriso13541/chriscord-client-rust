@@ -181,6 +181,7 @@ fn cli() {
             "goonline" => Cmd::GoOnline { name: n(), email: n(), pass: n() },
             "sync" => Cmd::Sync,
             "oldservers" => { let v: Vec<String> = a.split_whitespace().map(String::from).collect(); Cmd::OldServers((!v.is_empty()).then_some(v)) }
+            "leaveserver" => Cmd::LeaveServer,
             "logout" => Cmd::LogOut,
             "edit" => Cmd::Edit { board: n(), id: n(), text: n() },
             "del" => Cmd::Delete(n()),
