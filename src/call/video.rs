@@ -46,7 +46,17 @@ static SHOWS: LazyLock<Mutex<HashMap<Of, Arc<Show>>>> = LazyLock::new(Default::d
 pub fn show(of: &Of) -> Arc<Show> { SHOWS.lock().unwrap().entry(of.clone()).or_default().clone() }
 /// All there are (for `--cli`).
 pub fn all() -> Vec<(Of, Arc<Show>)> { SHOWS.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect() }
-pub fn forget(of: &Of) { SHOWS.lock().unwrap().remove(of); }
+/// Nobody's looking any more. It's only emptied if a stream's still behind it:
+/// that keeps the one it has, and would never be seen in another.
+pub fn forget(of: &Of) {
+    let mut m = SHOWS.lock().unwrap();
+    let Some(s) = m.get(of) else { return };
+    s.room(0, 0);
+    if Arc::strong_count(s) == 1 { m.remove(of); return; }
+    *s.pic.lock().unwrap() = None;
+    s.bad.lock().unwrap().clear();
+    s.stats.lock().unwrap().clear();
+}
 
 // ── Keeping a screen's sound and picture together (avsync.go) ────────────────
 
@@ -413,6 +423,21 @@ fn pixels(p: &[Vec<u8>; 3], w: usize, h: usize, full: bool, hd: bool) -> Vec<u32
 
 #[cfg(test)]
 mod tests {
+    /// Hidden and shown again, it's still the one the stream fills.
+    #[test]
+    fn looked_at_again() {
+        let of: Of = ("again".into(), true);
+        let stream = show(&of);
+        stream.room(10, 10);
+        *stream.pic.lock().unwrap() = Some(Pic { px: vec![0], w: 1, h: 1 });
+        forget(&of);
+        assert!(stream.want.load(Relaxed) == 0 && show(&of).take().is_none());
+        show(&of).room(20, 10);
+        assert_eq!(stream.want.load(Relaxed), 20 << 32 | 10);
+        drop(stream);
+        forget(&of);
+        assert!(!all().iter().any(|(o, _)| *o == of));
+    }
     use super::*;
     #[test]
     fn sizes() {

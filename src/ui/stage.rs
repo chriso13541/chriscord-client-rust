@@ -98,7 +98,7 @@ impl App {
         for (of, _) in video::all() { if !of.0.is_empty() { video::forget(&of); } }
     }
     /// Nothing more will come for one.
-    pub fn stage_gone(&mut self, id: &str) { self.x.stage.pics.remove(id); video::show(&of(id)).room(0, 0); video::forget(&of(id)); }
+    pub fn stage_gone(&mut self, id: &str) { self.x.stage.pics.remove(id); video::forget(&of(id)); }
     /// Your camera's off: its tile goes, or goes back to being your picture.
     pub fn stage_own_gone(&mut self) {
         let me = self.me.clone();
