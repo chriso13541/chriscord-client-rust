@@ -814,6 +814,7 @@ impl App {
             Input::Focus(f) => { self.active = f; if !f { self.menu = None; } self.last_key = Instant::now(); self.dirty = true; if f { let b = self.board.clone(); self.unread.remove(&b); } }
             Input::Move(x, y) => {
                 self.mouse = (x / k, y / k);
+                if self.unseen { self.unseen = false; self.dirty = true; } // (it's being pointed at)
                 self.media_moved();
                 self.stage_moved();
                 if let (true, Some((_, p))) = (self.x.titled, self.x.title) { if (p.0 - self.mouse.0).abs() + (p.1 - self.mouse.1).abs() >= 4.0 { self.x.title = None; self.x.titled = false; return self.win.drag(8); } }

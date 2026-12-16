@@ -33,12 +33,15 @@ pub struct Pic { pub px: Vec<u32>, pub w: usize, pub h: usize }
 pub struct Show {
     /** The space there is for it, in pixels (width << 32 | height); 0: it's not on screen, and isn't decoded. */ want: AtomicU64,
     pic: Mutex<Option<Pic>>,
+    /** Not looked at closely: fewer pictures will do. */ easy: AtomicBool,
     /** Why there's nothing to see, if it won't come right by itself. */ pub bad: Mutex<String>,
     /** The size it's sent at, for saying so. */ pub size: Mutex<(usize, usize)>,
     /** Turned round, as in a mirror: you, to yourself. */ mirror: AtomicBool,
     /** How it's going, for the readout on its tile; and how many pictures have been shown since it was last looked at. */ pub stats: Mutex<String>, shown: AtomicUsize,
 }
 impl Show {
+    /// Fewer pictures a second will do.
+    pub fn easy(&self, on: bool) { self.easy.store(on, Relaxed); }
     pub fn room(&self, w: usize, h: usize) { self.want.store((w as u64) << 32 | h as u64, Relaxed); }
     pub fn take(&self) -> Option<Pic> { self.pic.lock().unwrap().take() }
 }
@@ -115,19 +118,33 @@ impl Own {
         let of: Of = (who.into(), screen);
         let show = show(&of);
         show.mirror.store(!screen, Relaxed);
-        let (to, rx) = sync_channel::<(bool, Vec<u8>)>(8);
+        let (to, rx) = sync_channel::<(bool, Vec<u8>)>(64);
         let s = show.clone();
         let _ = std::thread::Builder::new().name("video".into()).spawn(move || {
-            let (mut dec, mut like): (Option<Decoder>, Option<Like>) = (None, None);
-            while let Ok((key, f)) = rx.recv() {
-                if s.want.load(Relaxed) == 0 || dec.as_ref().is_some_and(|d| d.dead.load(Relaxed)) { dec = None; }
-                if s.want.load(Relaxed) == 0 { continue; }
-                if key {
-                    let is = nals(&f).find(|n| n[0] & 31 == 7).and_then(Like::h264);
-                    if is.is_some() && is != like { (like, dec) = (is, None); *s.size.lock().unwrap() = is.map_or((0, 0), |l| (l.w, l.h)); }
-                    if let (None, Some(l)) = (&dec, like) { match Decoder::start(l, of.clone(), s.clone(), wake.clone()) { Ok(d) => { s.bad.lock().unwrap().clear(); dec = Some(d); } Err(e) => { log!("video: {e}"); *s.bad.lock().unwrap() = e; wake(); } } }
+            let (mut dec, mut like, mut tried) = (None::<Decoder>, None::<Like>, None::<Instant>);
+            // What's come since the last keyframe: shown again, it starts from
+            // that, rather than waiting a second or two for the next.
+            let mut since = Vec::<Vec<u8>>::new();
+            loop {
+                let got = match rx.recv_timeout(Duration::from_millis(100)) { Ok(v) => Some(v), Err(RecvTimeoutError::Timeout) => None, Err(_) => return };
+                let want = s.want.load(Relaxed) != 0;
+                if !want || dec.as_ref().is_some_and(|d| d.dead.load(Relaxed)) { dec = None; }
+                if let Some((key, f)) = got {
+                    if key {
+                        since.clear();
+                        let is = nals(&f).find(|n| n[0] & 31 == 7).and_then(Like::h264);
+                        if is.is_some() && is != like { (like, dec, tried) = (is, None, None); *s.size.lock().unwrap() = is.map_or((0, 0), |l| (l.w, l.h)); }
+                    } else if since.is_empty() { continue; }
+                    since.push(f);
+                    if since.len() > 600 { since.clear(); continue; } // (never that many)
+                    if let Some(d) = &mut dec { if !d.give(since.last().unwrap(), None) { dec = None; } continue; }
                 }
-                if let Some(d) = &mut dec { if !d.give(&f, None) { dec = None; } }
+                let Some(l) = like.filter(|_| want && dec.is_none() && !since.is_empty() && tried.is_none_or(|t| t.elapsed() > Duration::from_secs(1))) else { if !want { tried = None; } continue };
+                tried = Some(Instant::now());
+                match Decoder::start(l, of.clone(), s.clone(), wake.clone()) {
+                    Ok(mut d) => { s.bad.lock().unwrap().clear(); if since.iter().all(|f| d.give(f, None)) { dec = Some(d); } }
+                    Err(e) => { log!("video: {e}"); *s.bad.lock().unwrap() = e; wake(); }
+                }
             }
         });
         Own { to, show, wait: true }
@@ -343,10 +360,13 @@ impl Drop for Decoder {
     fn drop(&mut self) { self.to = None; let _ = self.kid.kill(); let _ = self.kid.wait(); self.wait.0.lock().unwrap().gone = true; self.wait.1.notify_all(); }
 }
 
+/// Between pictures of one that's not looked at closely.
+const EASY: Duration = Duration::from_millis(66);
+
 /// Shows each picture when it's due: a screen's when its sound gets there,
 /// anything else at once.
 fn present(l: Like, of: Of, show: Arc<Show>, wake: Arc<dyn Fn() + Send + Sync>, wait: Arc<(Mutex<Waiting>, Condvar)>) {
-    let (mut last, mut made, mut tools) = (None::<Vec<u8>>, 0, Scaler::default());
+    let (mut last, mut made, mut tools, mut when) = (None::<Vec<u8>>, 0, Scaler::default(), None::<Instant>);
     let (w, c) = &*wait;
     let mut g = w.lock().unwrap();
     loop {
@@ -356,11 +376,12 @@ fn present(l: Like, of: Of, show: Arc<Show>, wake: Arc<dyn Fn() + Send + Sync>, 
         // The newest that's due; any before it have missed their moment.
         let mut best = None;
         while g.q.front().is_some_and(|f| due(&f.1) <= 1.0) || g.q.len() > WAITING { if let Some((b, _)) = std::mem::replace(&mut best, g.q.pop_front()) { g.old.push(b); } }
-        let next = g.q.front().map_or(150.0, |f| due(&f.1).clamp(1.0, 150.0));
+        let mut next = g.q.front().map_or(150.0, |f| due(&f.1).clamp(1.0, 150.0));
         let want = show.want.load(Relaxed);
         if let Some(b) = best { if let Some(o) = last.replace(b.0) { g.old.push(o); } made = 0; }
-        if want != 0 && made != want { if let Some(b) = &last {
-            made = want;
+        let rest = when.filter(|_| show.easy.load(Relaxed)).map_or(0.0, |t| EASY.saturating_sub(t.elapsed()).as_secs_f64() * 1000.0);
+        if rest > 0.0 { next = next.min(rest); } else if want != 0 && made != want { if let Some(b) = &last {
+            (made, when) = (want, Some(Instant::now()));
             drop(g);
             let mut p = tools.make(b, l, (want >> 32) as usize, (want & 0xffff_ffff) as usize);
             if show.mirror.load(Relaxed) { for r in p.px.chunks_exact_mut(p.w) { r.reverse(); } }

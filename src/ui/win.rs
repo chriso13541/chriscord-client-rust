@@ -212,8 +212,9 @@ impl ApplicationHandler for Window {
             }
             WindowEvent::Moved(_) => self.rate = Self::rate(&self.win),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => { self.dpi = scale_factor; self.rate = Self::rate(&self.win); self.out.push(Input::Resized); }
-            // (X11 doesn't say it's been minimised, and may even say it's in front.)
-            WindowEvent::Focused(f) => { if self.win.is_minimized() == Some(true) { self.out.push(Input::Unseen(true)); } self.out.push(Input::Focus(f)); }
+            // (X11 doesn't say it's been minimised. One that's in front is always
+            // taken to be seen: better to draw for nobody than not to draw.)
+            WindowEvent::Focused(f) => { let min = !f && self.win.is_minimized() == Some(true); self.out.extend([Input::Unseen(min), Input::Focus(f)]); }
             WindowEvent::ModifiersChanged(m) => { let s = m.state(); self.mods = Mods { ctrl: if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() }, shift: s.shift_key(), alt: s.alt_key() }; }
             WindowEvent::CursorMoved { position: p, .. } => { self.at = (p.x, p.y); if let Some(Input::Move(..)) = self.out.last() { self.out.pop(); } self.out.push(Input::Move(p.x, p.y)); }
             WindowEvent::CursorLeft { .. } => self.out.push(Input::Leave),

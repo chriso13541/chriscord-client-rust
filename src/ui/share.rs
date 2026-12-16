@@ -127,7 +127,11 @@ impl App {
             "share-res" => { self.share_set("sendRes", n); self.share_again(); }
             "share-fps" => { self.share_set("sendFps", n); self.share_again(); }
             "share-sound" => if let Some(w) = &mut self.x.share.want { w.sound = !w.sound; let on = w.sound; self.send(Cmd::ShareSound(on)); self.share_set("sound", on as i64); },
-            "share-look" => { self.x.share.look = !self.x.share.look; if !self.x.share.look { let id = format!(">{}", self.me); self.stage_gone(&id); } }
+            "share-look" => {
+                self.x.share.look = !self.x.share.look;
+                let id = format!(">{}", self.me);
+                if !self.x.share.look { if self.x.stage.full.as_ref() == Some(&id) { self.stage_do("tile-full", &id); } self.stage_gone(&id); }
+            }
             "share-who" => self.x.share.listed = !self.x.share.listed,
             "sp-res" => self.share_set("sendRes", n),
             "sp-fps" => self.share_set("sendFps", n),
@@ -232,18 +236,31 @@ impl App {
 
     // ── Your own stream's tile ───────────────────────────────────────────────
 
-    pub fn share_tile(&mut self, a: Rect) {
-        let (Live::On(i), Some(w)) = (self.x.share.now.clone(), self.x.share.want.clone()) else { return };
-        let (look, small) = (self.x.share.look, a.h < 130.0);
-        let hot = self.hot(a);
-        if look && !self.active && !hot {
-            self.g.rect(a, 0x00000099);
-            if a.w > 200.0 { self.g.centre("Preview paused while you’re in another app", a, st(12.8, 600), 0xffffffd9); }
-        }
-        if !look { self.g.shade(a, 0.0, rgb(0x232a36), rgb(0x0b0d11), true); }
+    /// Its controls: in the middle, or in the corner once there's a picture.
+    /// Gives how much of the bottom edge they take.
+    pub fn share_tile(&mut self, a: Rect, still: bool) -> f64 {
+        let (Live::On(i), Some(w)) = (self.x.share.now.clone(), self.x.share.want.clone()) else { return 0.0 };
+        let (look, small, mut taken) = (self.x.share.look, a.h < 130.0, 0.0);
         let name = if w.window { w.name.clone() } else if w.name == "Screen or window" || w.name == "Your screen" { "your screen".into() } else { w.name.clone() };
-        if !look || hot {
-            if look { self.g.rect(a, 0x00000099); }
+        let all = [(if look { "Hide preview" } else { "Show preview" }, if look { "visibility_off" } else { "visibility" }, "share-look"), ("Change", "screen_share", "share-open"), ("Stop sharing", "stop_screen_share", "share")];
+        let wide = |t: &str| t.len() as f64 * 7.2 + 22.0;
+        let room = all.iter().map(|b| wide(b.0)).sum::<f64>() + 12.0;
+        if look {
+            if still { return 0.0; }
+            // (Pictures of them where there's no room for words beside the name.)
+            let words = a.w > room + 190.0;
+            taken = if words { room } else { 102.0 } + 8.0;
+            let mut x = a.right() - taken;
+            for (t, icon, what) in all {
+                let b = r(x, a.bottom() - 36.0, if words { wide(t) } else { 30.0 }, 28.0);
+                let hot = self.hot(b);
+                self.g.round(b, 6.0, match (what, hot) { ("share", true) => rgb(0xe04038), ("share", _) => rgb(0xc9302c), (_, true) => 0x000000d1, _ => 0x00000099 });
+                if words { self.g.centre(t, b, st(12.8, 700), WHITE); } else { self.g.icon(icon, b.x + 6.5, b.y + 5.5, 17.0, WHITE); }
+                self.hit(b, say(what, ""), Cursor::Hand, if words { "" } else { t });
+                x += b.w + 6.0;
+            }
+        } else {
+            self.g.shade(a, 0.0, rgb(0x232a36), rgb(0x0b0d11), true);
             let cx = a.mid().0;
             let mut y = a.mid().1 - if small { 22.0 } else { 52.0 };
             if !small { self.g.icon("screen_share", cx - 14.0, y, 28.0, 0xffffffd9); y += 36.0; }
@@ -251,11 +268,9 @@ impl App {
             mid(self, &format!("You’re sharing {name}"), 13.8, 600, 0xffffffe6, y);
             y += 20.0;
             if a.w > 250.0 && !small { mid(self, &format!("{}×{} · {} fps · {}", i.w, i.h, i.fps, if self.x.share.sound { "with sound" } else { "no sound" }), 12.0, 400, 0xffffff99, y); y += 20.0; }
-            let all = [(if look { "Hide preview" } else { "Show preview" }, "share-look", 0x00000080), ("Change", "share-open", 0x00000080), ("Stop", "share", rgb(0xc9302c))];
-            let n = if a.w > 300.0 { 0 } else { 2 };
-            let wide: f64 = all[n..].iter().map(|b| b.0.len() as f64 * 7.2 + 22.0).sum::<f64>() + 6.0 * (all.len() - n - 1) as f64;
-            let mut x = cx - wide / 2.0;
-            for (t, what, c) in &all[n..] { let b = r(x, y + 4.0, t.len() as f64 * 7.2 + 22.0, 28.0); self.button(t, b, 12.8, *c, WHITE, say(what, "")); x += b.w + 6.0; }
+            let n = if a.w > room + 16.0 { 0 } else { 2 };
+            let mut x = cx - if n == 0 { room } else { wide(all[2].0) } / 2.0;
+            for (t, _, what) in &all[n..] { let b = r(x, y + 4.0, wide(t), 28.0); self.button(t, b, 12.8, if *what == "share" { rgb(0xc9302c) } else { 0x00000080 }, WHITE, say(what, "")); x += b.w + 6.0; }
         }
         // Who's watching.
         let v = self.x.share.viewers.clone();
@@ -282,5 +297,6 @@ impl App {
             self.g.icon("warning", b.x + 10.0, b.y + 5.5, 15.0, c);
             self.g.draw(&l, b.x + 32.0, b.mid().1 - l.h / 2.0, c);
         }
+        taken
     }
 }

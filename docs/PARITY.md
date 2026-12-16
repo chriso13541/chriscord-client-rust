@@ -199,8 +199,9 @@ call's own sound back out of it (`echo.rs`). When the screen's taken away for a 
 screen, a new resolution) it starts again by itself, and a minimised window on X11, which can't be
 read, is waited for.
 
-Your own preview rests while you're in another app, and every picture while the window can't be seen: in a
-game, only the capturing and encoding go on.
+Your own preview goes on while you're in another app, drawn 15 times a second there to leave a game the
+graphics card. Shown again after being hidden, it starts from the last keyframe kept, so at once. Nothing's
+decoded while the window's minimised, where the system says so.
 
 On two cores without a graphics card, a 1080p60 screen takes about 8 % of one for the app and 90 % for
 FFmpeg with x264; 480p30 takes 7 and 21. A graphics card that can encode takes over the second part.
