@@ -2,7 +2,7 @@
 name = "chriscord-client-rust"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.92"
 description = "Native Rust desktop client for Chriscord servers"
 publish = false
 
@@ -38,6 +38,8 @@ time = { version = "0.3", features = ["local-offset"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 unicode-normalization = "0.1.26"
+# PDFs, drawn in a process of their own (src/pdf.rs).
+hayro = "0.10"
 
 # Calls: WebRTC, and Opus in Rust. (RNNoise is in rnnoise/, built by build.rs.)
 str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }

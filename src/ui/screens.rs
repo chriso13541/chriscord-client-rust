@@ -31,24 +31,16 @@ impl App {
         self.heading(cx, a.y + 40.0);
         let mut y = a.y + 134.0;
         if !self.x.old.is_empty() { y += self.old_box(x, y, w, a.bottom() - y - 250.0) + 12.0; }
-        for (i, s) in self.servers.clone().iter().enumerate() {
+        let mut held = None;
+        for (n, (i, s)) in self.in_order().into_iter().enumerate() {
             let c = r(x, y, w, 87.0);
-            if c.bottom() > a.bottom() - 110.0 && i > 0 { self.g.centre(&format!("…and {} more", self.servers.len() - i), r(x, y, w, 24.0), st(13.0, 400), muted()); y += 30.0; break; }
+            if c.bottom() > a.bottom() - 110.0 && n > 0 { self.g.centre(&format!("…and {} more", self.servers.len() - n), r(x, y, w, 24.0), st(13.0, 400), muted()); y += 30.0; break; }
             self.hit(c, Act::Server(i), Cursor::Arrow, "");
-            self.g.round(c, 10.0, bg1());
-            self.g.border(c, 10.0, 1.0, if self.hot(c) { accent_dim() } else { line() });
-            self.server_icon(&s.domain, &s.name, r(x + 20.0, y + 21.0, 44.0, 44.0), 22.0, 20.8);
-            let tw = w - 76.0 - 150.0;
-            self.g.text(&s.name, x + 76.0, y + 17.0, st(16.0, 700).max(tw), strong());
-            self.g.text(&s.domain, x + 76.0, y + 38.5, st(12.48, 400).max(tw), muted());
-            if !s.user.is_empty() { self.g.text(&format!("@{}", s.user), x + 76.0, y + 55.0, st(12.0, 400).max(tw), accent()); }
-            let joining = self.joining == s.domain;
-            self.button(if joining { "Joining…" } else { "Connect" }, r(c.right() - 90.0, y + 31.0, 71.0, 25.0), 12.48, if joining { accent_dim() } else { accent() }, WHITE, Act::Join(i));
-            let d = r(c.right() - 132.0, y + 31.0, 36.0, 25.0);
-            self.button("", d, 12.0, bg3(), ink(), Act::Forget(i));
-            self.g.icon("close", d.x + 10.0, d.y + 4.5, 16.0, ink());
+            let (top, carried) = self.slot(&s.domain, y, false);
+            if carried { self.g.dashed(c, 10.0, 2.0, accent()); held = Some((i, s)); } else { self.list_card(r(x, top, w, 87.0), i, &s); }
             y += 97.0;
         }
+        if let Some((i, s)) = held { let top = self.slot(&s.domain, 0.0, false).0; let c = r(x, top, w, 87.0); self.shadow(c, 10.0); self.list_card(c, i, &s); }
         let b = r(x, y, w, 48.0);
         let hot = self.hot(b);
         let c = if hot { accent() } else { muted() };
@@ -69,6 +61,22 @@ impl App {
         self.tool("settings", r(lo.right() + 8.0, lo.y, 28.0, 26.0), 17.0, muted(), Act::Settings("profile"), "Settings");
         // Still in a call on one of them.
         if self.call.is_some() { let b = r(a.x + 16.0, a.bottom() - 68.0, 300.0, 52.0); self.g.round(b, 10.0, bg2()); self.g.border(b, 10.0, 1.0, line()); self.call_bar(b); }
+    }
+
+    fn list_card(&mut self, c: Rect, i: usize, s: &Server) {
+        let w = c.w;
+        self.g.round(c, 10.0, bg1());
+        self.g.border(c, 10.0, 1.0, if self.hot(c) { accent_dim() } else { line() });
+        self.server_icon(&s.domain, &s.name, r(c.x + 20.0, c.y + 21.0, 44.0, 44.0), 22.0, 20.8);
+        let tw = w - 76.0 - 150.0;
+        self.g.text(&s.name, c.x + 76.0, c.y + 17.0, st(16.0, 700).max(tw), strong());
+        self.g.text(&s.domain, c.x + 76.0, c.y + 38.5, st(12.48, 400).max(tw), muted());
+        if !s.user.is_empty() { self.g.text(&format!("@{}", s.user), c.x + 76.0, c.y + 55.0, st(12.0, 400).max(tw), accent()); }
+        let joining = self.joining == s.domain;
+        self.button(if joining { "Joining…" } else { "Connect" }, r(c.right() - 90.0, c.y + 31.0, 71.0, 25.0), 12.48, if joining { accent_dim() } else { accent() }, WHITE, Act::Join(i));
+        let d = r(c.right() - 132.0, c.y + 31.0, 36.0, 25.0);
+        self.button("", d, 12.0, bg3(), ink(), Act::Forget(i));
+        self.g.icon("close", d.x + 10.0, d.y + 4.5, 16.0, ink());
     }
 
     /// Servers from before each account had its own list: which are this one's?
@@ -148,7 +156,8 @@ impl App {
             Dialog::Share => return self.paint_share(a),
             Dialog::Gone => return self.paint_gone(a),
             Dialog::Token { title, text, token, link, saved, ok } => return self.paint_token(title, text, token, link, saved, *ok, a),
-            Dialog::Text(name, t) => return self.paint_text(name, t, a),
+            Dialog::Text => return self.paint_text(a),
+            Dialog::Pdf => return self.paint_pdf(a),
             Dialog::Custom => return self.paint_custom(a),
             Dialog::List => return self.paint_list(a),
             Dialog::Invite => return self.paint_invite(a),
@@ -190,26 +199,6 @@ impl App {
     }
 
     /// A text file, read here.
-    fn paint_text(&mut self, name: &str, t: &str, a: Rect) {
-        let b = r(a.x + (a.w - 900f64.min(a.w - 40.0)) / 2.0, a.y + 24.0, 900f64.min(a.w - 40.0), a.h - 48.0);
-        self.g.round(b, 12.0, bg1());
-        self.g.border(b, 12.0, 1.0, line());
-        self.hit(b, Act::None, Cursor::Arrow, "");
-        self.g.textc(name, b.x + 22.0, b.y + 26.0, st(16.0, 700).max(b.w - 90.0), strong());
-        self.tool("close", r(b.right() - 44.0, b.y + 11.0, 30.0, 30.0), 20.0, muted(), Act::CloseDialog, "Close");
-        let q = r(b.x + 14.0, b.y + 52.0, b.w - 28.0, b.h - 66.0);
-        self.g.round(q, 8.0, bg0());
-        // In slices of lines: a long file is never laid out all at once.
-        let lines: Vec<&str> = t.lines().collect();
-        let most = (lines.len() as f64 * 19.0 + 24.0 - q.h).max(0.0);
-        self.text_scroll = self.text_scroll.min(most);
-        self.g.push(q);
-        let first = ((self.text_scroll - 12.0) / 19.0).floor().max(0.0) as usize;
-        for (i, l) in lines.iter().enumerate().skip(first).take((q.h / 19.0) as usize + 2) { let l: String = l.replace('\t', "    ").chars().take(400).collect(); self.g.text(&l, q.x + 14.0, q.y + 12.0 + 19.0 * i as f64 - self.text_scroll, st(13.0, 400), ink()); }
-        if most > 0.0 { let h = (q.h * q.h / (most + q.h)).max(30.0); self.g.round(r(q.right() - 7.0, q.y + (q.h - h) * self.text_scroll / most, 6.0, h), 3.0, bg3()); }
-        self.g.pop();
-    }
-
     pub fn presence(&self, s: &str, x: f64, y: f64, q: f64, back: Col) {
         match s {
             "online" => self.g.circle(x, y, q, GREEN),

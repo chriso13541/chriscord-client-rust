@@ -37,6 +37,8 @@ pub fn hsv(x: Col) -> (f64, f64, f64) { let (h, s, l) = hsl(x); let v = l + s * 
 pub fn from_hsv(h: f64, s: f64, v: f64) -> Col { let l = v * (1.0 - s / 2.0); from_hsl(h % 360.0, if l <= 0.0 || l >= 1.0 { 0.0 } else { (v - l) / l.min(1.0 - l) }, l) }
 
 /// `k` of one colour with the rest of another.
+/// Whether the window's light, with dark words.
+pub fn light() -> bool { hsl(bg1()).2 > 0.5 }
 pub fn mix(a: Col, b: Col, k: f64) -> Col { let f = |s: u32| (((a >> s & 255) as f64 * k + (b >> s & 255) as f64 * (1.0 - k)).round() as u32) << s; f(24) | f(16) | f(8) | 0xff }
 
 /// "#rrggbb" ↔ colour.

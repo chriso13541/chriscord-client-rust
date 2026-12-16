@@ -130,7 +130,8 @@ impl App {
         for a in over { match a {
             Act::Save(_, i) => if let Some(f) = m.atts.get(*i) {
                 on_file = true;
-                if texty(f) { v.extend([it("Copy File Contents", "content_copy", say("file-copy", format!("{id}#{i}"))), it("View Whole File", "open_in_full", say("file-view", format!("{id}#{i}")))]); }
+                if texty(f) || App::shows_text(f) { v.extend([it("Copy File Contents", "content_copy", say("file-copy", format!("{id}#{i}"))), it("View Whole File", "open_in_full", say("tf-view", format!("{id}#{i}")))]); }
+                if pdfview::is_pdf(f) { v.push(it("Open", "open_in_full", say("pdf-view", format!("{id}#{i}")))); }
                 v.extend([it("Copy File Name", "description", say("copy", f.name.clone())), it("Save File", "download", a.clone()), line()]);
             },
             Act::Picture(k) => if let Some(i) = k.rsplit_once('#').and_then(|x| x.1.parse().ok()) {
@@ -291,7 +292,7 @@ impl App {
             }
             "learn" => { let mut v = self.client.get("spellWords").arr().to_vec(); v.push(one.as_str().into()); self.client.set("spellWords", Json::Arr(v)); self.save_client(); self.typed_in(Box_::Compose); }
             "pin" | "unpin" => self.api("pin", "", if what == "pin" { "PUT" } else { "DELETE" }, path("messages", arg, "/pin"), None),
-            "file-copy" | "file-view" | "image-copy" => if let Some((id, i)) = arg.rsplit_once('#') { if let Some(meta) = self.msg(id).and_then(|m| m.atts.get(i.parse::<usize>().ok()?)).cloned() { self.send(Cmd::File { id: format!("{what}:{}", meta.name), meta }); } },
+            "file-copy" | "image-copy" => if let Some((id, i)) = arg.rsplit_once('#') { if let Some(meta) = self.msg(id).and_then(|m| m.atts.get(i.parse::<usize>().ok()?)).cloned() { self.send(Cmd::File { id: format!("{what}:{}", meta.name), meta }); } },
             "zip" => if let Some(m) = self.msg(arg) { let v = m.atts.iter().filter(|a| !a.missing).cloned().collect(); self.send(Cmd::Zip(v)); self.toast("Downloading…"); },
             "nick" => {
                 let me = arg == self.me;

@@ -37,8 +37,16 @@ pub struct Extra {
     pub playing: HashMap<String, Instant>, pub frame_at: Option<Instant>,
     /// How far is left to scroll, and when it last moved.
     pub glide: (f64, Option<Instant>),
-    /// Text picked out in a message: its id, from, to; and whether the mouse is still down.
-    pub picked: Option<(String, usize, usize)>, pub picking: bool,
+    /// Text picked out: from where to where, and whether the mouse is still
+    /// down; the same as places in the order they're in, which one's being
+    /// drawn, and where the mouse has to leave for more to scroll in.
+    pub picked: Option<(everyday::Place, everyday::Place)>, pub picking: bool, pub pick_span: Option<((usize, usize), (usize, usize))>, pub pick_n: Option<usize>, pub pick_area: Rect,
+    pub texts: textfile::Texts, pub pdfs: pdfview::Pdfs,
+    pub sent: everyday::Sent, /** What was pasted, and where. */ pub paste: Option<(String, usize)>,
+    /// Servers as they were left; one being dragged, and where each is on its way to its place.
+    pub views: HashMap<String, everyday::View>, pub carry: Option<everyday::Carry>, pub slots: HashMap<(bool, String), (f64, Instant)>,
+    /// The panel whose edge is being dragged, from where, and how wide it was; how wide they are.
+    pub sizing: Option<(&'static str, f64, f64)>, pub edge_at: Option<(&'static str, Instant)>, pub widths: (f64, f64),
     pub said_custom: Json,
     pub back: Option<Back>,
     /// How wide the server rail is just now.
@@ -216,24 +224,6 @@ impl App {
 
     /// The message text under a point: which message, and where in it.
     pub fn text_at(&self, p: (f64, f64)) -> Option<(String, usize)> { let x = self.links.iter().find(|x| !x.id.is_empty() && x.at.has(p))?; Some((x.id.clone(), x.l.index(p.0 - x.at.x, p.1 - x.at.y, &x.text).0)) }
-    pub fn pick_to(&mut self, p: (f64, f64)) {
-        let Some((id, from, _)) = self.x.picked.clone() else { return };
-        let Some(x) = self.links.iter().find(|x| x.id == id) else { return };
-        let i = x.l.index((p.0 - x.at.x).clamp(0.0, x.at.w + 2.0), (p.1 - x.at.y).clamp(0.0, (x.at.h - 1.0).max(0.0)), &x.text).0;
-        let i = if p.1 < x.at.y { 0 } else if p.1 > x.at.bottom() { x.text.len() } else { i };
-        self.x.picked = Some((id, from, i));
-        self.dirty = true;
-    }
-    pub fn picked_range(&self, id: &str) -> Option<std::ops::Range<usize>> { self.x.picked.as_ref().filter(|p| p.0 == id && p.1 != p.2).map(|p| p.1.min(p.2)..p.1.max(p.2)) }
-    /// The text that's picked out, with server emoji by name.
-    pub fn picked_text(&self) -> Option<String> {
-        let id = &self.x.picked.as_ref()?.0;
-        let at = self.picked_range(id)?;
-        let s = self.shown_text(&self.msg(id)?.text);
-        let mut out = String::new();
-        for (i, c) in s.text.char_indices().filter(|c| at.contains(&c.0)) { match s.gaps.iter().find(|g| g.0 == i) { Some(g) => out += &format!(":{}:", self.emoji.iter().find(|e| e.id == g.1).map_or("", |e| &e.name)), None => out.push(c) } }
-        Some(out)
-    }
 
     /// When anything here next needs the window drawn again, in ms.
     pub fn extra_wake(&self) -> Option<i32> {

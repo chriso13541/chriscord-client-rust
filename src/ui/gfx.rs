@@ -56,6 +56,8 @@ pub enum Mark { Color(Col), Back(Col), Bold, Underline,
     Rise(i32), Apart(i32),
     /// Not slanted, whatever's around it.
     Upright,
+    /// Every letter as wide as the next, for code; and struck out.
+    Mono, Gone, Slant,
     /// Room this wide and high (hundredths) instead of the character.
     Gap(u32) }
 pub type Marks = Vec<(std::ops::Range<usize>, Mark)>;
@@ -322,7 +324,7 @@ impl Image {
 
 /// How a stretch of text is set, once every mark on it is taken together.
 #[derive(Clone, Default)]
-struct Look { col: Option<Col>, back: Option<Col>, under: bool, wrong: bool, line: Option<Col>, rise: f32, gap: bool }
+struct Look { col: Option<Col>, back: Option<Col>, under: bool, gone: bool, wrong: bool, line: Option<Col>, rise: f32, gap: bool }
 struct Glyph { x: f32, w: f32, y: f32, start: usize, end: usize, font: ct::fontdb::ID, id: u16, size: f32, weight: ct::fontdb::Weight, flags: ct::CacheKeyFlags, look: u16 }
 struct Line { y: f32, h: f32, base: f32, start: usize, end: usize, glyphs: Vec<Glyph> }
 
@@ -374,6 +376,7 @@ impl Layout {
 struct Fonts { sys: ct::FontSystem, ink: ct::SwashCache, all: bool, gap: f32, inked: usize }
 
 const INTER: &[u8] = include_bytes!("../../assets/Inter.ttf");
+const MONO: &[u8] = include_bytes!("../../assets/JetBrainsMono.ttf");
 const MOJI: &[u8] = include_bytes!("../../assets/OpenMoji.ttf");
 /// Inter's height above and below the line, for each pixel of size.
 const UP: f32 = 1984.0 / 2048.0;
@@ -385,7 +388,7 @@ struct Ours;
 impl ct::Fallback for Ours {
     fn common_fallback(&self) -> &[&'static str] {
         static ALL: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-        ALL.get_or_init(|| ["Inter Variable", "OpenMoji"].into_iter().chain(ct::PlatformFallback.common_fallback().iter().copied()).collect())
+        ALL.get_or_init(|| ["Inter Variable", "OpenMoji", "JetBrains Mono"].into_iter().chain(ct::PlatformFallback.common_fallback().iter().copied()).collect())
     }
     fn forbidden_fallback(&self) -> &[&'static str] { &[] }
     fn script_fallback(&self, s: unicode_script::Script, locale: &str) -> &[&'static str] { ct::PlatformFallback.script_fallback(s, locale) }
@@ -394,7 +397,7 @@ impl ct::Fallback for Ours {
 impl Fonts {
     fn new() -> Fonts {
         let mut db = ct::fontdb::Database::new();
-        for f in [INTER, MOJI] { db.load_font_source(ct::fontdb::Source::Binary(std::sync::Arc::new(f))); }
+        for f in [INTER, MOJI, MONO] { db.load_font_source(ct::fontdb::Source::Binary(std::sync::Arc::new(f))); }
         db.set_sans_serif_family("Inter Variable");
         Fonts { sys: ct::FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db, Ours), ink: ct::SwashCache::new(), all: false, gap: -1.0, inked: 0 }
     }
@@ -719,6 +722,7 @@ impl Gfx {
                 if let Some(c) = look.back { self.rect(r(a, y + ln.y as f64, b, ln.h as f64), c); }
                 let base = y + ln.base as f64;
                 if look.under { self.rect(r(a, (base + l.size as f64 * 0.12).round(), b, 1.0), look.col.unwrap_or(c)); }
+                if look.gone { self.rect(r(a, (base - l.size as f64 * 0.28).round(), b, 1.0), look.col.unwrap_or(c)); }
                 if look.wrong {
                     let n = (b / 2.0).ceil() as i32;
                     let p: Vec<(f64, f64)> = (0..=n).map(|i| (a + (2.0 * i as f64).min(b), base + 3.0 + if i % 2 == 0 { 0.0 } else { 1.8 })).collect();
@@ -812,15 +816,15 @@ impl Fonts {
         for w in cuts.windows(2) {
             let mut k = Look::default();
             let (mut z, mut weight, mut italic, mut apart) = (size, s.weight, s.italic, s.spacing as f32);
-            let mut gap = None;
+            let (mut gap, mut mono) = (None, false);
             for (_, m) in marks.iter().filter(|m| m.0.start <= w[0] && m.0.end >= w[1]) {
                 match *m {
-                    Mark::Color(c) => k.col = Some(c), Mark::Back(c) => k.back = Some(c), Mark::Bold => weight = weight.max(600), Mark::Underline => k.under = true, Mark::Wrong => k.wrong = true, Mark::Line(c) => k.line = Some(c),
+                    Mark::Color(c) => k.col = Some(c), Mark::Back(c) => k.back = Some(c), Mark::Bold => weight = weight.max(600), Mark::Underline => k.under = true, Mark::Mono => mono = true, Mark::Gone => k.gone = true, Mark::Slant => italic = true, Mark::Wrong => k.wrong = true, Mark::Line(c) => k.line = Some(c),
                     Mark::Size(v) => z = v as f32 / 100.0, Mark::Rise(v) => k.rise = v as f32 / 100.0, Mark::Apart(v) => apart = v as f32 / 100.0, Mark::Upright => italic = false, Mark::Gap(v) => gap = Some(v as f32 / 100.0),
                 }
             }
             let moji = emoji.iter().any(|e| e.start <= w[0] && e.end >= w[1]);
-            let mut a = ct::Attrs::new().family(ct::Family::Name(if moji { "OpenMoji" } else { "Inter Variable" })).weight(ct::Weight(if moji { 400 } else { weight as u16 })).metadata(looks.len());
+            let mut a = ct::Attrs::new().family(ct::Family::Name(if moji { "OpenMoji" } else if mono { "JetBrains Mono" } else { "Inter Variable" })).weight(ct::Weight(if moji || mono { 400 } else { weight as u16 })).metadata(looks.len());
             if italic && !moji { a = a.cache_key_flags(ct::CacheKeyFlags::FAKE_ITALIC); }
             if let Some(g) = gap { k.gap = true; z = size; apart = g - self.gap * size; }
             if apart != 0.0 { a = a.letter_spacing(apart / z); }

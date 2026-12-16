@@ -19,7 +19,7 @@ pixels on every system: it brings its own fonts, emoji and icons.
 
 ## Building
 
-Needs Rust 1.89+ and a C compiler (for the crypto library, aws-lc, and RNNoise, which is in
+Needs Rust 1.92+ and a C compiler (for the crypto library, aws-lc, and RNNoise, which is in
 `rnnoise/`). Cargo fetches the rest.
 
     cargo build --release
@@ -80,6 +80,7 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
     src/share/       sharing your screen: linux.rs, portal.rs (Wayland), windows.rs, echo.rs (leaving
                      the call out of its sound); capture/ has the C they use
     src/lanes.rs     encrypted connections to plugins
+    src/pdf.rs       PDFs, drawn by a second copy of this program; outbox.rs: messages waiting on files
     src/search.rs    reading a search, and matching messages to it; preview.rs: link previews
     src/bots.rs      making bots; games.rs: "Playing …"
     src/ui/          gfx.rs draws, win.rs is the window, the rest is the app:

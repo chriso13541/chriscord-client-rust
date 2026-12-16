@@ -18,6 +18,8 @@ impl Field {
     pub fn before(&self) -> Option<char> { self.text[..self.sel().start].chars().next_back() }
     pub fn selected(&self) -> bool { self.cur != self.anchor }
     pub fn caret(&self) -> usize { self.cur }
+    /// Where what's typed next goes.
+    pub fn start(&self) -> usize { self.sel().start }
     /// The place in the text at a point.
     pub fn at(&self, p: (f64, f64)) -> usize { let Some(l) = self.layout.borrow().clone() else { return 0 }; let (x, y) = self.drawn.get(); l.index(p.0 - x, if self.multi { p.1 - y } else { l.h / 2.0 }, &self.shown()).0.min(self.text.len()) }
     pub fn replace(&mut self, r: std::ops::Range<usize>, t: &str) { if self.text.get(r.clone()).is_some() { self.text.replace_range(r.clone(), t); self.cur = r.start + t.len(); self.anchor = self.cur; } }

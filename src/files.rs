@@ -161,6 +161,46 @@ pub fn download(base: &str, token: &str, url: &str, key: Option<&Key>, size: u64
     res
 }
 
+/// The first of a file, up to `most`, opened; and how big all of it is.
+pub fn peek(base: &str, token: &str, url: &str, key: Option<&Key>, size: u64, most: u64) -> Res<(Vec<u8>, u64)> {
+    let name = url.strip_prefix("/api/files/").filter(|s| !s.is_empty() && !s.contains('/')).ok_or("it isn't on this server")?;
+    let mut http = http::Http::new(base, token);
+    let mut get = |a: u64, b: u64| {
+        http.extra = vec![("Range".into(), format!("bytes={a}-{}", b - 1))];
+        let r = http.raw("GET", &format!("/api/files/{}", pct(name)), None).map_err(|e| e.msg)?;
+        // (One that's all been asked for can come as a plain 200; an empty one has no part to give.)
+        if r.status == 206 || a == 0 && matches!(r.status, 200 | 416) { Ok(r) } else { Err(if r.status == 404 { "the file is gone".to_string() } else { format!("HTTP {}", r.status) }) }
+    };
+    const STEP: u64 = 128; // chunks: 8 MB
+    let mut out = vec![];
+    let Some(key) = key else {
+        let mut all = size;
+        loop {
+            let at = out.len() as u64;
+            let r = get(at, (at + STEP * CHUNK as u64).min(most.max(1)))?;
+            if r.status == 416 { return Ok((out, 0)); }
+            if let Some(n) = r.header("content-range").rsplit('/').next().and_then(|n| n.parse().ok()) { all = n; } else if r.status == 200 { all = r.body.len() as u64; }
+            if r.body.is_empty() { break; }
+            out.extend(r.body);
+            if out.len() as u64 >= all.min(most) { break; }
+        }
+        out.truncate(most as usize);
+        return Ok((out, all));
+    };
+    let (c, chunks) = (CHUNK as u64, size.div_ceil(CHUNK as u64).max(1));
+    let n = chunks.min(most.div_ceil(CHUNK as u64));
+    for i in (0..n).step_by(STEP as usize) {
+        let e = (i + STEP).min(n);
+        let (a, b) = (8 + i * (c + 16), (8 + e * (c + 16)).min(cipher_size(size)));
+        let body = get(a, b)?;
+        // (A server that sent all of it: the part that was asked for.)
+        let body = if body.status == 200 { body.body.get(a as usize..b as usize).map(<[u8]>::to_vec) } else { body.body.get(..(b - a) as usize).map(<[u8]>::to_vec) }.ok_or("the server sent less than it should have")?;
+        for (k, p) in body.chunks(CHUNK + 16).enumerate() { let k = i + k as u64; out.extend(Aead::ChaCha20Poly1305.open(key, &e2ee::chunk_nonce(k, k + 1 == chunks), b"", p).ok_or("it didn't decrypt (tampered with?)")?); }
+    }
+    out.truncate(most as usize);
+    Ok((out, size))
+}
+
 /// Says how much has been read as it goes; stops when told to.
 struct Counted<'a> { r: &'a mut dyn Read, n: u64, total: u64, tick: &'a mut dyn FnMut(u64, u64) -> bool, told: u64 }
 impl Read for Counted<'_> {

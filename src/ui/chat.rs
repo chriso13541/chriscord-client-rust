@@ -8,11 +8,8 @@ use std::rc::Rc;
 /// picking out words (`id` is the message it's from, or "").
 pub struct Links { pub id: String, pub at: Rect, pub l: Rc<Layout>, pub text: String, pub spots: extra::Spots }
 
-pub const RAIL: f64 = 56.0;
 /// What's left of the rail when it's put away.
-const STRIP: f64 = 14.0;
-const SIDE: f64 = 330.0;
-const MEMBERS: f64 = 200.0;
+pub const STRIP: f64 = 14.0;
 const BODY: f64 = 21.6; // a line of message text
 
 /// Web links in a message: not the punctuation that ends a sentence, nor a
@@ -97,10 +94,11 @@ impl App {
     pub fn chat(&mut self, a: Rect) {
         // The rail and the channels slide; what's beside them is where it'll
         // end up straight away, so its messages are only set once.
-        let end = if self.rail_hidden() { STRIP } else { RAIL };
-        let rail = self.size("rail", end, 200.0).round();
+        let end = if self.rail_hidden() { STRIP } else { self.panel("rail") };
+        let rail = if self.x.sizing.is_some() { end } else { self.size("rail", end, 200.0).round() };
         self.x.rail = rail;
-        let side = SIDE.min((a.w * 0.3).floor());
+        let found = self.x.res.mode != results::Mode::None;
+        let (side, mem) = self.panels(a.w, end, self.members && !found);
         let left = r(a.x + rail, a.y, side, a.h);
         self.sidebar(left);
         if self.backdrop.is_some() { self.tint(r(a.x, a.y, rail, a.h), fade(bg0(), 0.45)); }
@@ -108,7 +106,8 @@ impl App {
         self.g.push(r(left.right(), a.y, a.right() - left.right(), a.h));
         let main = r(a.x + end + side, a.y, a.w - end - side, a.h);
         if self.backdrop.is_some() && main.x > left.right() { self.tint(r(left.right(), a.y, main.x - left.right(), a.h), fade(bg0(), 0.45)); }
-        let found = self.x.res.mode != results::Mode::None;
+        if rail == end && rail > STRIP { self.edge("rail", left.x, left); }
+        self.edge("side", left.right(), left);
         if !self.in_call_here() { self.x.stage.view = false; }
         if self.x.stage.view {
             if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.tint(main, c); }
@@ -117,7 +116,8 @@ impl App {
             self.g.pop();
             return;
         }
-        let mw = if found { results::WIDE.min(main.w * 0.6) } else if self.members && main.w > 560.0 { MEMBERS } else { 0.0 };
+        let mw = if found { results::WIDE.min(main.w * 0.6) } else if self.members && main.w > 480.0 { mem } else { 0.0 };
+        self.x.widths = (side, if found { self.x.widths.1 } else { mw });
         if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.tint(r(main.x, main.y, main.w - mw, main.h), c); if mw > 0.0 { self.tint(r(main.right() - mw, main.y, mw, 48.0), c); } }
         self.header(r(main.x, main.y, main.w, 48.0));
         let mut y = main.y + 48.0;
@@ -129,7 +129,7 @@ impl App {
         let input = self.composer(col);
         self.messages(r(col.x, col.y, col.w, col.h - input));
         if self.dropping && !self.board.is_empty() { self.paint_drop(col.grow(-2.0)); }
-        if mw > 0.0 { let b = self.slide(r(main.right() - mw, main.y + 48.0, mw, main.h - 48.0)); if found { self.results_panel(b) } else { self.member_list(b) } }
+        if mw > 0.0 { let b = self.slide(r(main.right() - mw, main.y + 48.0, mw, main.h - 48.0)); if found { self.results_panel(b) } else { self.member_list(b); self.edge("members", b.x, r(b.x, main.y + 48.0, b.w, b.h)); } }
         self.g.pop();
         self.paint_suggest(self.x.box_rect);
         self.paint_offers(main);
@@ -160,30 +160,37 @@ impl App {
         }
         self.g.rect(r(a.right() - 1.0, a.y, 1.0, a.h), line());
         self.g.push(r(a.x, a.y, a.w - 1.0, a.h));
-        self.rail_items(r(a.right() - RAIL, a.y, RAIL, a.h));
+        let w = self.panel("rail").max(if self.x.sizing.is_some() { 0.0 } else { a.w });
+        self.rail_items(r(a.right() - w, a.y, w, a.h));
         self.g.pop();
     }
     fn rail_items(&mut self, a: Rect) {
         self.tool("chevron_left", r(a.x + 6.0, a.y + 6.0, a.w - 13.0, 24.0), 18.0, muted(), Act::Do("rail", String::new()), "Hide the server list");
         let mut y = a.y + 36.0;
-        for (i, s) in self.servers.clone().iter().enumerate() {
-            let b = r(a.x + 7.5, y, 40.0, 40.0);
-            let (on, hot) = (s.domain == self.domain, self.hot(b));
+        let mid = a.x + ((a.w - 41.0) / 2.0).round();
+        let mut held = None;
+        for (i, s) in self.in_order() {
+            let at = r(mid, y, 40.0, 40.0);
+            self.hit(r(a.x, y - 4.0, a.w - 4.0, 48.0), Act::Server(i), Cursor::Hand, "");
+            let (top, carried) = self.slot(&s.domain, y, true);
+            if carried { self.g.dashed(at, 12.0, 2.0, accent()); held = Some(s); y += 48.0; continue; }
+            let b = r(mid, top, 40.0, 40.0);
+            let (on, hot) = (s.domain == self.domain, self.hot(b) && self.x.carry.is_none());
             let h = if on { 32.0 } else if hot { 16.0 } else { 0.0 };
             if h > 0.0 { self.g.corners(r(a.x, b.mid().1 - h / 2.0, 4.0, h), [0.0, 4.0, 4.0, 0.0], strong()); }
             self.server_icon(&s.domain, &s.name, b, if on || hot { 12.0 } else { 20.0 }, 16.0);
             if self.joining == s.domain { self.g.round(b, 12.0, 0x0e1117aa); }
             if self.call.as_ref().is_some_and(|c| c.domain == s.domain) { let (cx, cy) = (b.right() - 3.0, b.bottom() - 3.0); self.g.circle(cx, cy, 10.0, bg0()); self.g.circle(cx, cy, 8.0, GREEN); self.g.icon("volume_up", cx - 5.5, cy - 5.5, 11.0, WHITE); }
-            self.hit(b, Act::Join(i), Cursor::Hand, "");
             y += 48.0;
             if y > a.bottom() - 70.0 { break; }
         }
-        self.g.round(r(a.x + 13.75, y, 27.5, 2.0), 1.0, line());
-        let b = r(a.x + 7.5, y + 10.0, 40.0, 40.0);
+        self.g.round(r(mid + 6.25, y, 27.5, 2.0), 1.0, line());
+        let b = r(mid, y + 10.0, 40.0, 40.0);
         let hot = self.hot(b);
         self.g.round(b, if hot { 12.0 } else { 20.0 }, if hot { GREEN } else { bg2() });
         self.g.icon("add", b.x + 12.0, b.y + 12.0, 16.0, if hot { strong() } else { GREEN });
         self.hit(b, Act::AddServer, Cursor::Hand, "Add a server");
+        if let Some(s) = held { let top = self.slot(&s.domain, 0.0, true).0; let b = r(mid, top, 40.0, 40.0); self.shadow(b, 12.0); self.server_icon(&s.domain, &s.name, b, 12.0, 16.0); }
     }
 
     /// A small round-cornered icon button.
@@ -317,7 +324,7 @@ impl App {
             total += 30.0;
         }
         let focus = self.focus == Some(Box_::Compose);
-        total += self.paint_waiting(b.x, a.bottom() - total, b.w);
+        total += self.paint_paste(b.x, a.bottom() - total, b.w);
         self.box_at = (b.right(), b.y);
         self.x.box_rect = b;
         // A plugin's answer, just for you.
@@ -365,6 +372,10 @@ impl App {
             }
             if c.coming.is_empty() { (c.older, c.start) = (false, c.first); } else { self.tick_in(1); }
         }
+        let place: HashMap<String, usize> = if self.x.picked.is_some() { c.msgs.iter().enumerate().map(|(i, m)| (m.id.clone(), i)).collect() } else { HashMap::new() };
+        self.pick_order(|id| place.get(id).copied());
+        self.x.pick_area = a;
+        self.cards_start();
         // Heights first (kept from before where nothing changed), then only
         // what's in view is drawn.
         let mut rows: Vec<(f64, bool, bool)> = Vec::with_capacity(c.msgs.len()); // height, grouped, new day
@@ -384,7 +395,8 @@ impl App {
             total += h + if day { 39.0 } else { 0.0 };
             rows.push((h, g, day));
         }
-        total += 16.0;
+        let out = self.paint_outbox(x + 56.0, 0.0, w - 64.0, false);
+        total += out + 16.0;
         let most = (total - a.h).max(0.0);
         // Newer messages put in below what was being read; then a message
         // that's been jumped to, kept in the middle while things load.
@@ -414,11 +426,14 @@ impl App {
                 y += 39.0;
             }
             if y + h > a.y && y < a.bottom() {
+                self.x.pick_n = Some(i);
                 self.paint_msg(m, g, x, y, w, true);
                 if !notes.is_empty() { let v = after(i, c); if !v.is_empty() { let mh = c.heights.get(&m.id).map_or(h, |h| h.2); self.paint_notices(&v, x, y + mh, w); } }
             }
             y += h;
         }
+        self.x.pick_n = None;
+        if out > 0.0 && y < a.bottom() { self.paint_outbox(x + 56.0, y, w - 64.0, true); }
         if total > a.h {
             let th = (a.h * a.h / total).max(30.0);
             self.g.round(r(a.right() - 6.0, a.y + (a.h - th) * (1.0 - c.scroll / most), 6.0, th), 3.0, bg3());
@@ -626,6 +641,10 @@ impl App {
             return a.h;
         }
         if let Some(h) = self.media(&key, f, x, y, w, on) { return h; }
+        // (Not under the message's own buttons, which come up over its top right.)
+        let card = (w - if m.user == self.me { 176.0 } else { 108.0 }).max(280.0).min(w);
+        if pdfview::is_pdf(f) { return self.pdf_card(&key, f, x, y, card, on); }
+        if App::shows_text(f) { if let Some(h) = self.text_card(&key, f, x, y, card, on) { return h; } }
         let size = if f.missing { "not found".into() } else if f.size >= 1 << 20 { format!("{:.1} MB", f.size as f64 / 1048576.0) } else if f.size > 0 { format!("{} KB", (f.size + 1023) / 1024) } else { String::new() };
         let size = if f.spoiler { format!("spoiler · {size}") } else { size };
         let (ln, ls) = (self.g.layout(&f.name, st(13.6, 600).max(w - 160.0), &[]), self.g.layout(&size, st(12.0, 400), &[]));
@@ -645,7 +664,7 @@ impl App {
     }
 
     /// What's over something marked a spoiler, until it's clicked.
-    pub fn cover(&mut self, key: &str, a: Rect, q: f64) {
+    pub fn cover(&mut self, url: &str, a: Rect, q: f64) {
         let hot = self.hot(a);
         self.g.round(a, q, bg2());
         self.g.shades(a, q, &[fade(accent(), 0.10), fade(accent(), 0.28), fade(accent(), 0.06)], true);
@@ -653,11 +672,11 @@ impl App {
         let b = r(a.mid().0 - l.w / 2.0 - 14.0, a.mid().1 - 16.0, l.w + 28.0, 32.0);
         self.g.round(b, 16.0, if hot { 0x000000cc } else { 0x0000008c });
         self.g.draw(&l, b.x + 14.0, b.mid().1 - l.h / 2.0, WHITE);
-        self.hit(a, Act::Do("reveal", key.into()), Cursor::Hand, "Show it");
+        self.hit(a, Act::Do("reveal", url.into()), Cursor::Hand, "Show it");
     }
     /// An attached picture: its place until it's here, or its cover if it's a spoiler.
     pub fn file_picture(&mut self, key: &str, f: &Att, a: Rect, q: f64) {
-        if f.spoiler && !self.x.shown.contains(key) { return self.cover(key, a, q); }
+        if f.spoiler && !self.x.shown.contains(&self.spoiler_key(&f.url)) { return self.cover(&f.url, a, q); }
         if !self.files.contains_key(key) { if self.g.clip().w <= 0.0 { return; } self.files.insert(key.into(), (Pic::Asked, Instant::now())); self.send(Cmd::File { id: key.into(), meta: f.clone() }); }
         let (p, _) = self.files.remove(key).unwrap();
         match &p {
@@ -677,7 +696,7 @@ impl App {
         if on && !dim { if let Some(h) = self.hover.first() { for (at, act) in &s.spots { if act == h { marks.push((at.clone(), if matches!(act, Act::Link(_)) { Mark::Underline } else { Mark::Back(accent()) })); if !matches!(act, Act::Link(_)) { marks.push((at.clone(), Mark::Color(WHITE))); } } } } }
         if !big { marks.extend(emoji_marks(&s.text, 14.4)); }
         marks.extend(s.gaps.iter().map(|g| (g.0..g.0 + super::emoji::GAP.len_utf8(), Mark::Gap(if big { 8000 } else { 2600 }))));
-        if on { if let Some(at) = self.picked_range(&m.id) { if s.text.get(at.clone()).is_some() { marks.push((at, Mark::Back(rgb(0x4e5d94)))); } } }
+        if on { if let Some(at) = self.x.pick_n.and_then(|n| self.picked_in(n, s.text.len())) { if s.text.get(at.clone()).is_some() { marks.push((at, Mark::Back(rgb(0x4e5d94)))); } } }
         let k = if big { st(79.2 / super::emoji::EM, 400).wrap(w, 92.0) } else { st(14.4, 400).wrap(w, BODY) };
         let l = self.g.layout(&s.text, if dim { k.italic() } else { k }, &marks);
         if on {

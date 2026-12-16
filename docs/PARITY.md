@@ -11,7 +11,7 @@
 - The signed member list: checked in full, with the same refusals and warnings
 - Encrypted text: reading, sending, new keys when someone loses access, sharing keys with
   newcomers, message signatures (forged and unsigned ones are marked)
-- Messages: history and scrolling back, replies, editing, deleting, picking out and copying text,
+- Messages: history and scrolling back, replies, editing, deleting, picking out and copying text, over several messages too,
   links, links to messages, reactions, stickers, link previews (made here, carried encrypted),
   imported history, system lines, plugins' notices
 - While typing: @members, `:emoji`, and plugins' commands (`/music play …`) coloured and
@@ -19,7 +19,15 @@
 - Plugins: their buttons, panels and answers, pinning and blocking; encrypted connections to them
 - Search, with from:, has:, in:, date:, before: and after:, suggestions, and jumping to what's
   found; pinned messages; reading an old part of a channel and back to the present
-- Pictures: sharp at any size, spoilers, linked pictures, and a viewer with zooming, dragging,
+- Text and code files in the chat: their first lines, in colour, to expand, copy or open whole;
+  Markdown as it's meant to look or as its text. Nothing in one is fetched or run by looking at it
+- PDFs: the first page in the chat, and a viewer (pages, fit to width or height, zoom, the same keys)
+- A paste of over 500 characters is offered as a .txt file; Up and Down go through what you've sent
+- Messages waiting on their files, at the bottom of the chat: kept in the Go client's own outbox until
+  they're sent, so changing servers or closing the app doesn't lose them, with Retry
+- Going back to a server shows it as you left it at once, and one that can't be reached leaves the one
+  on screen alone. Servers dragged into order; panels made wider or narrower
+- Pictures: sharp at any size, spoilers (one you've opened stays open), linked pictures, and a viewer with zooming, dragging,
   saving and copying. Saving files, with the downloads list
 - GIFs, animated WebP and animated PNG, of any length: in the chat, the viewer, stickers, a
   server's emoji, banners and profile pictures. In the chat they go round five times and then
@@ -80,7 +88,6 @@
 - Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one
 - Searching the Go client's copy of the history: this client asks the server each time
-- Picking out text across several messages
 - Online accounts: changes from other computers come every five minutes rather than at once, and
   the directory's public log isn't checked (the names and keys in it are)
 - The plugin clock warning, the updater, the tray
@@ -112,7 +119,7 @@ screen. There's work on drawing GPUI with the CPU
 only, when this was written. If that lands it's worth another look.
 
 So: `winit` makes the window and `softbuffer` puts the pixels in it, on every system. Between
-them `gfx.rs` draws shapes (zeno), text (cosmic-text, with Inter and OpenMoji built in) and
+them `gfx.rs` draws shapes (zeno), text (cosmic-text, with Inter, OpenMoji and JetBrains Mono built in) and
 pictures (resized once with Lanczos, then copied pixel for pixel). Nothing's drawn unless
 something changed. The Windows build's window, run under Wine, matches the Linux one exactly
 but for the clock times, which are in each one's own time zone.
@@ -135,6 +142,16 @@ the desktop's. The background picture with the panels' tints on it is drawn once
 message layouts are kept after they've scrolled away, and a page of older messages is measured
 over several frames. Scrolling over a background picture, on two cores without a graphics
 card: 6 ms a frame at 1920 × 1080, 9 at 2560 × 1440, 18 to 20 at 3840 × 2160.
+
+## How PDFs are drawn
+
+By [hayro](https://github.com/LaurenzV/hayro), which is all Rust, in another process: the app runs itself
+with `--draw-pdf`, hands it the file and asks for pages (`src/pdf.rs`). It's ended if a page takes more
+than 25 seconds and, on Linux, can't have more than 3 GB. So a PDF made to crash or hang whatever opens it
+ends that, and the chat says it couldn't be shown. Links, forms and scripts do nothing. A page takes
+about 20 ms, and the process some 20 MB, gone when the viewer's closed. Zoomed far in, only the part on
+screen is drawn. PDFs that use Chinese, Japanese or Korean fonts without having them inside show those
+characters wrongly or not at all.
 
 ## How videos play
 

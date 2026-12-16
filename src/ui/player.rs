@@ -226,7 +226,7 @@ impl App {
         let video = match self.x.play.looks.get(key) { Some((Look::Got(_, i, _), _)) => i.w > 0, _ => kind == "video" };
         let a = if video { let w = W.min(w); r(x, y, w, (w * H / W).round()) } else { r(x, y, 420f64.min(w), 78.0) };
         if on {
-            if f.spoiler && !self.x.shown.contains(key) { self.cover(key, a, 8.0); return Some(a.h); }
+            if f.spoiler && !self.x.shown.contains(&self.spoiler_key(&f.url)) { self.cover(&f.url, a, 8.0); return Some(a.h); }
             self.media_look(key, f);
             let mine = self.x.play.now.as_ref().is_some_and(|n| n.key == key);
             let clip = self.g.clip().meet(&a);

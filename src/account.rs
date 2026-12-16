@@ -273,6 +273,12 @@ pub fn edit_server(slug: &str, old: &str, domain: &str, key: &str, name: &str) -
     save_servers(slug, v);
     Ok(())
 }
+/// Puts the servers in this order; any it leaves out stay, after them.
+pub fn order_servers(slug: &str, order: &[String]) {
+    let mut v = servers_json(slug);
+    v.sort_by_key(|j| order.iter().position(|d| d == j.get("domain").str()).unwrap_or(usize::MAX));
+    save_servers(slug, v);
+}
 pub fn remove_server(slug: &str, domain: &str) { save_servers(slug, servers_json(slug).into_iter().filter(|j| j.get("domain").str() != domain).collect()); }
 
 #[cfg(test)]

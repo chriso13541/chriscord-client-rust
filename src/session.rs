@@ -51,6 +51,8 @@ pub enum Cmd {
     Connect { domain: String, key: String },
     Disconnect,
     RemoveServer(String),
+    /// The servers in their new order, by address.
+    OrderServers(Vec<String>),
     /// Leaves the server on screen for good.
     LeaveServer,
     /// Of the servers every account here shared: these are this one's (None: none are).
@@ -71,6 +73,8 @@ pub enum Cmd {
     Picture(String),
     EmojiPicture(String),
     File { id: String, meta: Att },
+    /// Just the first `most` bytes of one.
+    Peek { id: String, meta: Att, most: u64 },
     /// Downloads a file: told about with Ev::Download.
     Save { id: u64, meta: Att, stop: Arc<AtomicBool> },
     /// Messages either side of one, the ones pinned, and the next ones.
@@ -209,6 +213,8 @@ pub enum Ev {
     Stickers(Vec<Emoji>),
     StickerPicture(String, Vec<u8>),
     Web(String, Vec<u8>),
+    /// The start of a file (or all of it), and how big it is.
+    Peeked(String, Att, Result<(Vec<u8>, u64), String>),
     Identity(String, Json),
     Download { id: u64, state: Load },
     Blob { what: &'static str, note: String, data: Vec<u8> },
@@ -546,10 +552,11 @@ impl Core {
             Cmd::Previewed(tag, p) => { if let Some(q) = self.queue.iter_mut().find(|q| q.tag == tag) { q.preview = Some(p); } self.flush(); }
             Cmd::Connect { domain, key } => {
                 let inv = invite(&domain);
+                let shown = self.live.is_some();
                 if !self.step_away(inv.as_ref().map_or(&domain, |i| &i.base)) { return; }
                 self.ui(Ev::Connecting(domain.clone()));
                 let r = match &inv { Some(i) => { tls::expect(&i.base, &i.cert); self.connect(&i.base, "", &i.code) } None => self.connect(&domain, &key, "") };
-                match r { Err(e) => self.ui(Ev::ConnectFailed(e.msg)), Ok(()) => if let Some(i) = inv.filter(|i| !i.secret.is_empty()) { self.join_list(i.secret) } }
+                match r { Err(e) => { self.ui(Ev::ConnectFailed(e.msg)); if shown && self.live.is_none() && self.away.is_some() { self.come_back(); } } Ok(()) => if let Some(i) = inv.filter(|i| !i.secret.is_empty()) { self.join_list(i.secret) } }
             }
             Cmd::Disconnect => { if self.in_call() && self.away.is_none() { self.away = self.live.take(); } self.live = None; self.ui(Ev::Left); self.show_servers(); }
             Cmd::OldServers(which) => {
@@ -573,6 +580,7 @@ impl Core {
                 self.show_servers();
                 self.cmd(Cmd::Sync);
             }
+            Cmd::OrderServers(v) => { account::order_servers(self.slug(), &v); self.show_servers(); self.cmd(Cmd::Sync); }
             Cmd::RemoveServer(d) => { account::remove_server(self.slug(), &d); self.show_servers(); self.cmd(Cmd::Sync); }
             Cmd::Game(g) => {
                 self.game = (g, util::rfc3339(util::now()));
@@ -1031,6 +1039,17 @@ impl Core {
             Cmd::EmojiPicture(id) => { let _ = l.fetch.send(Fetch::Emoji(id)); }
             Cmd::Picture(u) => { let _ = l.fetch.send(Fetch::Picture(u, 0)); }
             Cmd::File { id, meta } => { let _ = l.fetch.send(Fetch::File(id, meta)); }
+            Cmd::Peek { id, meta, most } => {
+                let (base, token) = (l.http.base.clone(), l.http.token.clone());
+                std::thread::spawn(move || {
+                    // (One at a time, a channel can have dozens; the big ones apart.)
+                    static ROOM: [std::sync::Mutex<()>; 2] = [const { std::sync::Mutex::new(()) }; 2];
+                    let _one = ROOM[(most > 1 << 20) as usize].lock().unwrap_or_else(|e| e.into_inner());
+                    let r = files::peek(&base, &token, &meta.url, meta.key.as_ref(), meta.size.max(0) as u64, most);
+                    if let Err(e) = &r { log!("file {}: {e}", meta.name); }
+                    emit(Ev::Peeked(id, meta, r));
+                });
+            }
             Cmd::Media { key, meta } => {
                 let f = crate::player::serve::Remote { base: l.http.base.clone(), token: l.http.token.clone(), url: meta.url.clone(), key: meta.key, size: meta.size.max(0) as u64 };
                 self.ui(Ev::Media(key, meta.url.starts_with("/api/files/").then(|| crate::player::serve::offer(f)).flatten()));

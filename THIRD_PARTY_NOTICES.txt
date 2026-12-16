@@ -12,6 +12,14 @@ chriscord-client-rust includes:
   1.1, see licenses/inter-LICENSE.txt. The variable font, cut down to the
   characters used here.
 
+  JetBrains Mono (assets/JetBrainsMono.ttf) — The JetBrains Mono Project Authors,
+  SIL Open Font License 1.1, see licenses/jetbrains-mono-LICENSE.txt. Cut down to
+  the characters used here, without its ligatures.
+
+  Fonts and character maps for PDFs without their own (in the hayro crate) — The
+  PDFium Authors and Foxit Software, and Adobe, BSD 3-clause, see
+  licenses/pdf-fonts-LICENSE.txt.
+
   RNNoise (rnnoise/) — Jean-Marc Valin, Xiph.Org and others, BSD 3-clause, see
   rnnoise/COPYING. The C source and trained model, as in the Go client.
 
@@ -23,7 +31,7 @@ It's built with Rust crates, each under its own licence (MIT, Apache 2.0, BSD,
 ISC, Zlib and the like): Cargo.lock names every one and its version, and
 `cargo about` or `cargo license` lists their texts. The main ones are aws-lc-rs,
 rustls, RustCrypto's argon2, ml-kem and ml-dsa, winit, softbuffer, cosmic-text,
-zeno, image, fast_image_resize, arboard, zip, time, str0m (WebRTC)
+zeno, hayro (PDFs), image, fast_image_resize, arboard, zip, time, str0m (WebRTC)
 and unsafe-libopus (Opus, BSD); zbus, pulseaudio and x11rb on Linux; rfd and
 cpal on Windows and macOS.
 

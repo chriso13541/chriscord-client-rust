@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console behind the window
 
-mod account; mod call; mod crypto; mod e2ee; mod bots;
+mod outbox; mod pdf; mod account; mod call; mod crypto; mod e2ee; mod bots;
 mod cloud;
 mod files;
 mod games;
@@ -88,6 +88,7 @@ fn cli() {
         Ev::Accounts { list, .. } => println!("accounts {}", list.iter().map(|a| format!("{}={}", a.slug, a.username)).collect::<Vec<_>>().join(" ")),
         Ev::Unlocked(u) => println!("unlocked {u}"),
         Ev::Servers(s, old) => println!("servers {} | old {}", s.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join(" "), old.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join(" ")),
+        Ev::Peeked(id, _, r) => println!("peeked {id} {}", match r { Ok((d, n)) => format!("{} of {n}: {}", d.len(), util::hex(&crypto::sha256(&d))), Err(e) => e }),
         Ev::Failed(w) | Ev::ConnectFailed(w) => println!("failed {w}"),
         Ev::Connected { domain, name, me } => println!("connected {domain} {name:?} as {me}"),
         Ev::Dropped => println!("dropped"),
@@ -224,6 +225,7 @@ fn main() {
         Some("--go-list") => roster::go_list(),
         Some("--cli") => cli(),
         Some("--pick-files") => std::process::exit(ui::pick::child(&std::env::args().skip(2).collect::<Vec<_>>())),
+        Some("--draw-pdf") => pdf::helper(),
         Some("--version") => println!("chriscord-client-rust {}", env!("CARGO_PKG_VERSION")),
         Some(a) => { eprintln!("unknown option {a} (there's --cli and --version)"); std::process::exit(2) }
         None => if let Err(e) = ui::run() { eprintln!("{e}"); std::process::exit(1) },
