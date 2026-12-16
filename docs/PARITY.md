@@ -52,7 +52,10 @@
 - Watching other people's cameras and shared screens, from either client: tiles above the messages
   or the call on its own page, one large or several side by side, fullscreen, each stream's volume,
   LIVE by who's sharing, and the most you want sent from Settings › Screen Sharing. Not while another
-  server's on screen (a stream's sound goes on), and without the Go client's figures on each tile
+  server's on screen (a stream's sound goes on)
+- Your own camera: which one, its size, rate and encoder, with a preview and what each computer can
+  do; seen as in a mirror; a button, a keybind and sounds; figures on the tiles if you want them.
+  Changing a setting goes over to it at once. It stays on through a dropped connection
 - Staying in a call while another server's on screen (or the server list): its connection is kept,
   the bar says where the call is and goes back to it, and what was said there meanwhile is kept
 - The signed member list: setting one up, approving, proposing and turning down changes, where the
@@ -66,7 +69,7 @@
 
 ## Not yet
 
-- **Your own camera and sharing your screen.** Their settings are there and saved
+- **Sharing your screen.** Its settings are there and saved
 - In the server's card: server settings, managing bots, and checking its version against the official ones
 - Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one
@@ -80,10 +83,9 @@ For those, use the Go client; it's the same account and the same folder.
 
 ## Order that makes sense
 
-1. Your camera, with the Go client's FFmpeg settings. Sending a picture is there already
-   (`rtc.rs`, used by the checks: `--cli`, `sharing 1` and `sendfile`).
-2. Sharing your screen: the Go client's ways of capturing, and its smaller second picture.
-3. Server settings, roles and emoji, so a server can be run from here entirely.
+1. Sharing your screen: the Go client's ways of capturing, and its smaller second picture. What's
+   sent goes the way the camera's does (`call/camera.rs`), with a line for the sound as well.
+2. Server settings, roles and emoji, so a server can be run from here entirely.
 
 ## Why it draws by itself, and not with GPUI
 
@@ -165,6 +167,17 @@ packets still means a still picture until the next keyframe.
 
 On two cores without a graphics card, a 1080p60 screen and a camera in the chat take about 40 % of
 one for the app and 32 % for FFmpeg; a 360p30 screen 19 and 2.
+
+## How your camera's sent
+
+`src/call/camera.rs` is the Go client's `capture.go`: one FFmpeg opens the camera (V4L2 or
+DirectShow) in a size it says it has, and encodes it with NVENC, Quick Sync, Media Foundation or
+x264, whichever works, with the same settings. Each picture's sealed and sent, and also decoded by a
+second FFmpeg for your own tile, unless that's turned off or out of sight. FFmpeg can't be asked for a
+keyframe, so there's one every two seconds: that's the longest someone waits for a first picture.
+
+On two cores without a graphics card, a 1280 × 720 camera at 30 takes about 29 % of one for both
+FFmpegs and 26 % for the app with its tile showing.
 
 ## Keeping it looking the same
 

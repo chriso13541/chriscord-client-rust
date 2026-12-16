@@ -67,7 +67,7 @@ impl App {
     }
 
     /// How much taller a call makes the box at the bottom.
-    pub fn bar_height(&mut self) -> f64 { let h = if self.call.is_some() || self.elsewhere().is_some() { 52.0 } else { 0.0 }; self.size("callbar", h, 180.0) }
+    pub fn bar_height(&mut self) -> f64 { let h = if self.call.is_some() { 96.0 } else if self.elsewhere().is_some() { 52.0 } else { 0.0 }; self.size("callbar", h, 180.0) }
     pub fn call_bar(&mut self, b: Rect) {
         let away = self.elsewhere();
         let Some((board, stage)) = self.call.as_ref().map(|c| (c.board.clone(), c.stage)).or(away.clone().map(|b| (b, Stage::On))) else { return };
@@ -75,7 +75,7 @@ impl App {
         self.g.push(b);
         self.g.rect(r(b.x + 1.0, b.bottom() - 1.0, b.w - 2.0, 1.0), line());
         let right = b.right() - if away.is_some() { 88.0 } else { 76.0 };
-        let p = r(b.x + 5.0, b.y + 5.0, right - b.x - 9.0, b.h - 10.0);
+        let p = r(b.x + 5.0, b.y + 5.0, right - b.x - 9.0, 42.0);
         let hot = self.hot(p) && away.is_none();
         if hot { self.g.round(p, 6.0, bg3()); }
         self.g.icon(if away.is_some() { "devices" } else { "volume_up" }, b.x + 13.0, b.y + 15.0, 21.0, c);
@@ -94,6 +94,7 @@ impl App {
             let q = r(right + 33.0, b.y + 12.0, 28.0, 28.0);
             let c = if self.hot(q) { RED } else { muted() };
             self.tool("call_end", q, 20.0, c, Act::Do("call-end", String::new()), "Disconnect");
+            self.camera_button(r(b.x + 8.0, b.y + 52.0, b.w - 16.0, 36.0), stage == Stage::On);
         }
         self.g.pop();
     }
@@ -153,6 +154,7 @@ impl App {
     /// Gives the call the settings as they are now.
     pub fn hear(&mut self) {
         audio::configure(&self.prefs);
+        self.camera_changed();
         let a = self.prefs.get("audio");
         let d = Some((a.s("mic"), a.s("speaker")));
         if self.keys.devices != d { self.keys.devices = d.clone(); let (m, s) = d.unwrap(); self.send(Cmd::Devices(m, s)); }
@@ -189,6 +191,7 @@ impl App {
                 ("toggle_deafen", true) => { self.call_do("deafen"); }
                 ("toggle_noise", true) => { self.call_do("call-noise"); }
                 ("toggle_input_mode", true) => { let on = audio::push_to_talk(); self.prefs.at("audio").set("ptt", !on); self.save_prefs(); self.toast(if on { "Voice activity" } else { "Push to talk" }); }
+                ("toggle_camera", true) => self.camera_toggle(),
                 ("disconnect_voice", true) => if self.call.is_some() { self.call_do("call-end"); },
                 _ => {}
             }
@@ -199,6 +202,7 @@ impl App {
     pub fn call_timers(&mut self) {
         if self.keys.shut.is_some_and(|t| t <= Instant::now()) { self.keys.shut = None; audio::TALK.store(false, Relaxed); }
         if self.keys.test && self.set.as_ref().is_none_or(|s| s.page != "voice") { self.call_do("mic-test"); }
+        self.camera_timers();
         if self.call_wake().is_some_and(|w| w >= 50) { self.dirty = true; }
     }
     pub fn call_wake(&self) -> Option<i32> {

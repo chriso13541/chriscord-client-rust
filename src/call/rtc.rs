@@ -22,7 +22,7 @@ pub enum Ev { Up, /** It broke, or never got through: make another. */ Down, /**
 type On = Box<dyn Fn(Ev) + Send + Sync>;
 
 struct In {
-    rtc: Rtc, mic: Mid, /** Your camera, your screen and its sound, if this connection has room for them. */ share: Option<[Mid; 3]>, pending: Option<SdpPendingOffer>, names: HashMap<Mid, (Line, String)>,
+    rtc: Rtc, mic: Mid, /** Your camera, your screen and its sound. */ share: [Mid; 3], pending: Option<SdpPendingOffer>, names: HashMap<Mid, (Line, String)>,
     local: Vec<SocketAddr>, held: Vec<Candidate>, routes: HashMap<IpAddr, Option<IpAddr>>,
     next: Instant, since: Instant, up: bool, down: Option<Instant>, over: bool,
     /** The next number for each line's packets. */ seq: HashMap<Mid, u64>, sound: HashMap<Mid, Order<(u64, Arc<[u8]>)>>,
@@ -54,10 +54,6 @@ fn names(sdp: &str) -> Vec<(String, Line, String)> {
     }).collect()
 }
 
-/// Whether connections are made with room for a camera and a screen of yours
-/// (only by the checks, so far: `--cli`).
-pub static SHARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 impl Net {
     /// A new connection, and the offer to send for it. `server`: where the
     /// server is known to be; `others`: how many are in the call.
@@ -67,7 +63,7 @@ impl Net {
             // waits longer for lost ones than str0m would.
             .set_rtp_mode(true)
             // The only way to be told which packets the server's missed.
-            .enable_raw_packets(SHARE.load(std::sync::atomic::Ordering::Relaxed)).build(Instant::now());
+            .enable_raw_packets(true).build(Instant::now());
         let mut socks = vec![UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("no network: {e}"))?];
         socks.extend(UdpSocket::bind("[::]:0").ok());
         // (Anywhere on the internet will do to ask which address that'd be from.)
@@ -79,7 +75,7 @@ impl Net {
         let mic = api.add_media(MediaKind::Audio, Direction::SendOnly, Some("chriscord-mic".into()), Some("audio".into()), None);
         for _ in 0..others.max(1) { api.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None); }
         // After those, as the server goes by their order. It tells these apart by their names.
-        let share = SHARE.load(std::sync::atomic::Ordering::Relaxed).then(|| [(MediaKind::Video, "chriscord-video", "video"), (MediaKind::Video, "chriscord-screen", "screen"), (MediaKind::Audio, "chriscord-screen", "screenaudio")].map(|(k, s, t)| api.add_media(k, Direction::SendOnly, Some(s.into()), Some(t.into()), None)));
+        let share = [(MediaKind::Video, "chriscord-video", "video"), (MediaKind::Video, "chriscord-screen", "screen"), (MediaKind::Audio, "chriscord-screen", "screenaudio")].map(|(k, s, t)| api.add_media(k, Direction::SendOnly, Some(s.into()), Some(t.into()), None));
         let (offer, pending) = api.apply().ok_or("nothing to offer")?;
         let t = Instant::now();
         let n = Arc::new(Net { io: Mutex::new(In { rtc, mic, share, pending: Some(pending), names: HashMap::new(), local, held: vec![], routes: HashMap::new(), next: t, since: t, up: false, down: None, over: false, seq: HashMap::new(), sound: HashMap::new(), sent: HashMap::new() }), socks, server, on });
@@ -193,7 +189,7 @@ impl Net {
     /// sound (2), from `ms` on the share's own clock.
     pub fn send_share(&self, what: usize, ms: f64, data: Vec<u8>) {
         self.with(|io| {
-            let Some(m) = io.share.map(|s| s[what]) else { return };
+            let m = io.share[what];
             if what == 2 { write(io, m, Codec::Opus, (ms * 48.0).round() as u64, vec![data]); } else { write(io, m, Codec::H264, (ms * 90.0).round() as u64, cut(&data)); }
         })
     }

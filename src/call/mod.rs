@@ -2,6 +2,7 @@
 //! cleaned up → Opus → sealed → the server, and back the other way.
 
 pub mod audio;
+pub mod camera;
 pub mod codec;
 pub mod crypt;
 pub mod frames;
@@ -17,17 +18,18 @@ use sound::{Stream, Use};
 use std::sync::{Arc, Mutex};
 
 /// What the sound threads tell the rest of the app.
-pub enum Ev { Up, Down, Candidate { candidate: String, mid: String }, /** You started or stopped talking. */ Talking(bool), /** A camera or screen can't be shown till there's a whole picture of it. */ Key(String, bool), /** There's a new picture of someone. */ Picture }
+pub enum Ev { Up, Down, Candidate { candidate: String, mid: String }, /** You started or stopped talking. */ Talking(bool), /** A camera or screen can't be shown till there's a whole picture of it. */ Key(String, bool), /** There's a new picture of someone. */ Picture, /** Your camera (that time it was turned on) is on, or has stopped by itself. */ Camera(u64, camera::State) }
 type On = Arc<dyn Fn(Ev) + Send + Sync>;
 
 /// The parts that go on through a reconnect.
 pub struct Call {
     pub crypt: Arc<Mutex<Crypt>>, pub mixer: Arc<Mutex<Mixer>>, net: Arc<Mutex<Option<Arc<rtc::Net>>>>,
     mic: Option<Stream>, speakers: Option<Stream>, devices: (String, String), on: On,
+    camera: Option<camera::Camera>, pub camera_no: u64,
 }
 impl Call {
     pub fn new(crypt: Crypt, on: On) -> Call {
-        Call { crypt: Arc::new(Mutex::new(crypt)), mixer: Default::default(), net: Default::default(), mic: None, speakers: None, devices: Default::default(), on }
+        Call { crypt: Arc::new(Mutex::new(crypt)), mixer: Default::default(), net: Default::default(), mic: None, speakers: None, devices: Default::default(), on, camera: None, camera_no: 0 }
     }
     /// The microphone and speakers to use; ones already in use are left be.
     pub fn devices(&mut self, mic: &str, speakers: &str) {
@@ -71,6 +73,16 @@ impl Call {
         *self.mixer.lock().unwrap() = Mixer::default(); // (packets are numbered afresh)
         Ok(offer)
     }
+    /// Turns your camera on (in place of one that's on), or off. `who`: you.
+    pub fn camera(&mut self, w: Option<camera::Want>, who: &str) {
+        let was = self.camera.take().is_some(); // (closed before it's opened again)
+        self.camera_no += 1;
+        let Some(mut w) = w else { return };
+        w.again = was;
+        let (net, crypt, on, wake, no) = (self.net.clone(), self.crypt.clone(), self.on.clone(), self.on.clone(), self.camera_no);
+        let send = move |at: f64, f: &[u8]| { let Some(n) = net.lock().unwrap().clone() else { return }; let p = crypt.lock().unwrap().seal(crypt::H264, f); n.send_share(0, at, p); };
+        self.camera = Some(camera::Camera::start(w, video::Own::new(who, Arc::new(move || wake(Ev::Picture))), Box::new(send), Box::new(move |s| on(Ev::Camera(no, s)))));
+    }
     /// Sends a raw H.264 file over and over as your camera or screen, the
     /// latter with a beep at each whole second (for the checks: `--cli`).
     pub fn send_file(&self, f: Vec<u8>, screen: bool, fps: f64) {
@@ -100,4 +112,4 @@ impl Call {
     pub fn net(&self) -> Option<Arc<rtc::Net>> { self.net.lock().unwrap().clone() }
     pub fn disconnect(&self) { let n = self.net.lock().unwrap().take(); if let Some(n) = n { n.close(); } }
 }
-impl Drop for Call { fn drop(&mut self) { self.mic = None; self.speakers = None; self.disconnect(); } }
+impl Drop for Call { fn drop(&mut self) { self.camera = None; self.mic = None; self.speakers = None; self.disconnect(); } }

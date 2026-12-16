@@ -120,6 +120,8 @@ pub enum Cmd {
     /// Someone's shared screen: at most this many lines, and pictures a second (0: as it's shared).
     WatchScreen { who: String, on: bool, most: (i64, i64) },
     Mute(bool, bool),
+    /// Your camera, on (with these settings) or off; and only for you to see, in settings.
+    Camera(Option<crate::call::camera::Want>), CameraLook(Option<crate::call::camera::Want>), CameraLooked(u64, crate::call::camera::State),
     Devices(String, String),
     MicTest(bool),
     /// The signed member list: look again, or do something about it
@@ -162,6 +164,8 @@ pub enum Ev {
     Call(Option<Now>),
     /// A new picture of someone's camera or screen (call/video.rs has it).
     Frame,
+    /// Your camera's on, or off (and why, if it wasn't you); and the one in settings.
+    Camera(crate::call::camera::State), CameraLook(crate::call::camera::State),
     Mute(bool, bool),
     Speaking(String, bool),
     Moved { by: String, to: String },
@@ -398,7 +402,7 @@ const BROKEN: &str = "🔒 This message couldn’t be decrypted";
 const NO_KEY: &str = "couldn't encrypt the message: ";
 
 impl Core {
-    fn ui(&self, e: Ev) { if !self.behind || matches!(e, Ev::Call(_) | Ev::Mute(..) | Ev::Sound(_) | Ev::Toast(_) | Ev::Moved { .. }) { (self.ui)(e) } }
+    fn ui(&self, e: Ev) { if !self.behind || matches!(e, Ev::Call(_) | Ev::Camera(_) | Ev::Mute(..) | Ev::Sound(_) | Ev::Toast(_) | Ev::Moved { .. }) { (self.ui)(e) } }
     fn accounts(&self) { self.ui(Ev::Accounts { list: account::list(), active: account::active() }) }
 
     // ── Two servers ──────────────────────────────────────────────────────────
@@ -569,6 +573,9 @@ impl Core {
             Cmd::Leave => self.on_call(|s| s.hang_up(true)),
             Cmd::SendFile(f, screen, fps) => { if let Some(c) = self.voice.call() { c.send_file(f, screen, fps); } }
             Cmd::WatchScreen { who, on, most } => self.on_call(|s| s.watch_screen(&who, on, most)),
+            Cmd::Camera(w) => self.on_call(|s| s.camera(w)),
+            Cmd::CameraLook(w) => self.camera_look(w),
+            Cmd::CameraLooked(n, s) => self.camera_looked(n, s),
             Cmd::Mute(m, d) => self.on_call(|s| s.mute(m, d)),
             Cmd::Devices(m, s) => self.sound_devices(m, s),
             Cmd::MicTest(on) => self.mic_test(on),

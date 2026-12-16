@@ -7,7 +7,7 @@
 //! from its page — docs/PARITY.md says how.
 
 mod attach;
-mod calls;
+mod calls; mod camera;
 mod chat;
 mod conn;
 mod emoji;
@@ -90,7 +90,7 @@ pub enum Act {
 pub enum Note { Engine(Ev), /** What's in a file that can be played (or how it looks at some moment); there's something new from the one playing. */ Looked(String, Option<f64>, player::Look), Playing, Preview(u64, Option<Image>), Picked(Result<Vec<std::path::PathBuf>, String>),
     /// A file or folder chosen for something in settings.
     Chosen(&'static str, Result<Option<std::path::PathBuf>, String>),
-    Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>),
+    Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>), /** What your camera can do. */ Camera(camera::Known),
     /// A background picture, softened and ready.
     Backdrop(u64, Option<Image>), /** Bound keys that are down, in any window. */ Keys(HashSet<String>), Unpacked(motion::Slot, Option<Image>) }
 
@@ -337,6 +337,7 @@ impl App {
             Note::Keys(k) => self.keys_held(k),
             Note::Devices(d) => if let Some(s) = &mut self.set { s.devices = d; },
             Note::Encoder(f, n) => if let Some(s) = &mut self.set { (s.ffmpeg, s.nvenc) = (f, Some(n)); },
+            Note::Camera(k) => self.camera_known(k),
             Note::Programs(p) => if let Some(s) = &mut self.set { s.programs = Some(p); },
             Note::Backdrop(no, i) => if no == self.backdrop_no { self.backdrop = i; },
             Note::Unpacked(what, i) => self.unpacked(what, i),
@@ -483,6 +484,8 @@ impl App {
                 if c.as_ref().is_none_or(|c| c.stage == crate::session::Stage::Back || self.call.as_ref().is_none_or(|o| (&o.board, &o.domain) != (&c.board, &c.domain))) { self.talking.clear(); }
                 if c.is_none() || self.call.as_ref().zip(c.as_ref()).is_some_and(|(o, c)| (&o.board, &o.domain) != (&c.board, &c.domain)) { self.stage_over(); }
                 self.call = c; self.hear(); }
+            Ev::Camera(s) => self.camera_said(s),
+            Ev::CameraLook(s) => self.camera_looked(s),
             Ev::Mute(m, d) => self.hushed = (m, d),
             Ev::Speaking(u, on) => if self.talking.get(&u).is_some_and(|t| t.0) != on { self.talking.insert(u, (on, Instant::now())); },
             Ev::List(p) => self.got_list(p),
@@ -711,7 +714,7 @@ impl App {
     /// Plays one of the app's sounds, through whichever player is here.
     fn sound(&self, name: &str) {
         macro_rules! wavs { ($($n:literal)*) => { match name { $($n => include_bytes!(concat!("../../assets/sounds/", $n, ".wav")),)* _ => return } } }
-        let data: &[u8] = wavs!("mention" "join" "leave" "mute" "unmute" "deafen" "undeafen" "error");
+        let data: &[u8] = wavs!("mention" "join" "leave" "mute" "unmute" "deafen" "undeafen" "error" "webcam_start" "webcam_stop");
         if name != "mention" && !self.client.get("sounds").b("voice") { return; }
         let v = self.client.get("sounds").i("volume").clamp(0, 100);
         if v == 0 { return; }
@@ -991,7 +994,7 @@ impl App {
             Act::Suggest(i) => { self.accept(Some(i)); }
             Act::Plugin(id) => { let open = matches!(&self.dialog, Some(Dialog::Plugin(p)) if *p == id); if open { self.act(Act::CloseDialog); } else { self.x.pop_scroll = 0.0; self.dialog = Some(Dialog::Plugin(id)); self.focus(None); } }
             Act::Call(b) => self.call_click(b),
-            Act::Do(what, arg) => if !(self.call_do(what) || self.media_do(what, &arg) || self.stage_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
+            Act::Do(what, arg) => if !(self.call_do(what) || self.camera_do(what, &arg) || self.media_do(what, &arg) || self.stage_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
             Act::Focus(b) => { self.focus(Some(b)); let m = self.mouse; self.field(b).click(m, false); self.held = Some(b); }
             // Twice quickly fills the screen, or stops; once and moving drags. (Not
             // until it moves: the system takes the mouse from then on, and

@@ -8,7 +8,7 @@ use crate::jobj;
 /// What your roles on a server let you do.
 pub mod perm {
     pub const SEND: i64 = 1; pub const REACT: i64 = 4; pub const MANAGE: i64 = 8; pub const KICK: i64 = 32; pub const BAN: i64 = 64; pub const PIN: i64 = 128; pub const ADMIN: i64 = 256; pub const EMOJI: i64 = 512;
-    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const CHANNELS: i64 = 1 << 22; pub const CONNECT: i64 = 1 << 4; pub const INVITE: i64 = 1 << 13;
+    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const CHANNELS: i64 = 1 << 22; pub const CONNECT: i64 = 1 << 4; pub const VIDEO: i64 = 1 << 18; pub const INVITE: i64 = 1 << 13;
     pub const ALL: i64 = (1 << 27) - 1;
     /// Before the server has said.
     pub const USUAL: i64 = 1 | 2 | 4 | 16 | 128 | 1 << 11 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 16 | 1 << 17 | 1 << 18 | 1 << 23;

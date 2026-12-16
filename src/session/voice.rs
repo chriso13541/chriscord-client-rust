@@ -6,7 +6,7 @@
 //! ways to reach you. (The server makes a place for you only at the first.)
 
 use super::*;
-use crate::call::{self, audio, crypt::{Crypt, World}, sound::{Stream, Use}, Call};
+use crate::call::{self, audio, camera::{State, Want}, crypt::{Crypt, World}, sound::{Stream, Use}, Call};
 use std::net::{IpAddr, ToSocketAddrs};
 
 /// Who's in the voice channels, and how they are.
@@ -29,9 +29,11 @@ pub struct Now { pub board: String, /** Its name, its server, and that one's nam
 struct InCall { no: u64, board: String, call: Call, stage: Stage, answered: bool, try_at: Option<Instant>, tries: u32, /** It's worked at least once. */ ever: bool,
     /** Who was already talking when you came in (`listen`): when to look next, and how often each has been heard (255: the server's said). */ listen: Option<Instant>, until: Instant, heard: HashMap<String, u8>,
     /// The screens you're watching: to ask for again on another connection.
-    watching: HashSet<String>, most: (i64, i64) }
+    watching: HashSet<String>, most: (i64, i64),
+    /// Your camera's on, and the server was last told so then.
+    camera: Option<Instant> }
 #[derive(Default)]
-pub struct Voice { now: Option<InCall>, muted: bool, deaf: bool, devices: (String, String), test: Option<(Stream, Stream)>, shown: Option<Now> }
+pub struct Voice { now: Option<InCall>, muted: bool, deaf: bool, devices: (String, String), test: Option<(Stream, Stream)>, /** Your camera, only for you (settings), and which time that is. */ look: Option<call::camera::Camera>, looks: u64, shown: Option<Now> }
 
 impl Voice { pub fn call(&self) -> Option<&Call> { self.now.as_ref().map(|c| &c.call) } pub fn in_one(&self) -> bool { self.now.is_some() } }
 
@@ -96,7 +98,7 @@ impl Core {
         // (Pictures go straight to the window: this thread may be waiting on the server.)
         let mut call = Call::new(Crypt::new(board, &me, &id), Arc::new(move |e| if let call::Ev::Picture = e { super::emit(Ev::Frame) } else { let _ = tx.send(Cmd::Call(no, e)); }));
         call.devices(&self.voice.devices.0, &self.voice.devices.1);
-        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false, listen: None, until: Instant::now(), heard: HashMap::new(), watching: HashSet::new(), most: (0, 0) });
+        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false, listen: None, until: Instant::now(), heard: HashMap::new(), watching: HashSet::new(), most: (0, 0), camera: None });
         self.start_call(true);
         self.presence_soon();
         Ok(())
@@ -197,6 +199,11 @@ impl Core {
             }
             call::Ev::Candidate { candidate, mid } => { let m = jobj! { "type": "voice_ice", "board_id": &c.board, "candidate": candidate, "sdp_mid": mid, "sdp_mline_index": 0i64 }; let _ = self.send(m); }
             call::Ev::Picture => {}
+            call::Ev::Camera(n, s) => {
+                if n != c.call.camera_no { return; }
+                match &s { State::On(_) => self.camera_said(true), State::Off(_) => { c.call.camera(None, ""); if c.camera.is_some() { self.camera_said(false); } } }
+                self.ui(Ev::Camera(s));
+            }
             call::Ev::Key(who, screen) => { let mut m = jobj! { "type": "voice_keyframe", "board_id": &c.board, "target": who }; if screen { m.set("kind", "screen"); } let _ = self.send(m); }
             call::Ev::Talking(on) => {
                 let m = jobj! { "type": "speaking", "board_id": &c.board, "speaking": on };
@@ -238,6 +245,30 @@ impl Core {
         }
         for u in on { self.ui(Ev::Speaking(u, true)); }
     }
+    /// Turns your camera on, with these settings, or off.
+    pub(super) fn camera(&mut self, w: Option<Want>) {
+        let Some(me) = self.live.as_ref().map(|l| l.me.clone()) else { return };
+        let Some(c) = &mut self.voice.now else { return self.ui(Ev::Camera(State::Off(String::new()))) };
+        self.voice.look = None; // (it can only be open once)
+        let off = w.is_none() && c.camera.is_some();
+        c.call.camera(w, &me);
+        if off { self.camera_said(false); }
+    }
+    fn camera_said(&mut self, on: bool) {
+        let Some(c) = &mut self.voice.now else { return };
+        c.camera = on.then(Instant::now);
+        let _ = self.send(jobj! { "type": "voice_video", "board_id": &self.voice.now.as_ref().unwrap().board, "video": on });
+    }
+    /// Your camera in settings, sent nowhere.
+    pub(super) fn camera_look(&mut self, w: Option<Want>) {
+        let was = self.voice.look.take().is_some();
+        self.voice.looks += 1;
+        let (Some(mut w), n, tx) = (w, self.voice.looks, self.tx.clone()) else { return };
+        w.again = was;
+        let own = call::video::Own::new("", Arc::new(|| super::emit(Ev::Frame)));
+        self.voice.look = Some(call::camera::Camera::start(w, own, Box::new(|_, _| {}), Box::new(move |s| { let _ = tx.send(Cmd::CameraLooked(n, s)); })));
+    }
+    pub(super) fn camera_looked(&mut self, n: u64, s: State) { if n == self.voice.looks { if let State::Off(_) = s { self.voice.look = None; } self.ui(Ev::CameraLook(s)); } }
     /// Starts or stops receiving someone's screen: nobody's is sent until it's
     /// asked for. `most`: no bigger than this many lines, this many times a second.
     pub(super) fn watch_screen(&mut self, who: &str, on: bool, most: (i64, i64)) {
@@ -262,7 +293,10 @@ impl Core {
     /// The signed member list changed: whoever's off it must not keep a key.
     pub(super) fn call_list_changed(&mut self) { if !self.call_is_here() { return; } if let Some(c) = &self.voice.now { c.call.crypt.lock().unwrap().rotate(); } }
     /// A refusal: if it's the call that was refused, there isn't one.
-    pub(super) fn call_denied(&mut self) { if !self.call_is_here() { return; } if self.voice.now.as_ref().is_some_and(|c| !c.answered && c.stage == Stage::Joining) { let b = self.voice.now.as_ref().unwrap().board.clone(); let me = self.live.as_ref().map(|l| l.me.clone()).unwrap_or_default(); if !self.here(&b).contains(&me) { self.hang_up(true); } } }
+    pub(super) fn call_denied(&mut self) { if !self.call_is_here() { return; }
+        // (Or your camera, if it's only just been turned on.)
+        if let Some(c) = self.voice.now.as_mut().filter(|c| c.camera.is_some_and(|t| t.elapsed() < Duration::from_secs(2))) { c.camera = None; c.call.camera(None, ""); self.ui(Ev::Camera(State::Off(String::new()))); }
+        if self.voice.now.as_ref().is_some_and(|c| !c.answered && c.stage == Stage::Joining) { let b = self.voice.now.as_ref().unwrap().board.clone(); let me = self.live.as_ref().map(|l| l.me.clone()).unwrap_or_default(); if !self.here(&b).contains(&me) { self.hang_up(true); } } }
 
     /// Voice messages from the server.
     pub(super) fn voice_message(&mut self, j: &Json) {
@@ -294,6 +328,8 @@ impl Core {
                 c.call.mixer.lock().unwrap().only(&now);
                 c.call.crypt.lock().unwrap().people(&now);
                 if now != was { self.show_call(); }
+                // It's lost track of your camera.
+                if self.voice.now.as_ref().is_some_and(|c| c.stage == Stage::On && c.camera.is_some_and(|t| t.elapsed() > Duration::from_secs(3))) { let me = &self.live.as_ref().unwrap().me; if now.contains(me) && !self.live.as_ref().unwrap().calls.cameras.contains(me) { self.camera_said(true); } }
             }
             "voice_mute_state" => { l.calls.mutes.insert(j.s("username"), (j.b("muted"), j.b("deafened"))); let s = l.calls.clone(); self.ui(Ev::Voice(s)); }
             "voice_status_snapshot" => { for m in j.get("statuses").arr() { l.calls.mutes.insert(m.s("username"), (m.b("muted"), m.b("deafened"))); } let s = l.calls.clone(); self.ui(Ev::Voice(s)); }
@@ -309,6 +345,8 @@ impl Core {
                 if let Some(c) = &mut self.voice.now { c.answered = true; }
                 if let Err(e) = n.answer(j.get("sdp").str()) { log!("call: the server's answer: {e}"); }
                 self.watch_again();
+                // (A server that's been restarted doesn't know it's on.)
+                if self.voice.now.as_ref().is_some_and(|c| c.camera.is_some()) { self.camera_said(true); }
             },
             "voice_ice" => if let Some(n) = net { n.candidate(j.get("candidate").str()); },
             "voice_renegotiate" => if let Some(n) = net { match n.offer(j.get("sdp").str()) {

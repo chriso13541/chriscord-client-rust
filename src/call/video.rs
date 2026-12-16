@@ -19,7 +19,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,8 @@ pub struct Show {
     pic: Mutex<Option<Pic>>,
     /** Why there's nothing to see, if it won't come right by itself. */ pub bad: Mutex<String>,
     /** The size it's sent at, for saying so. */ pub size: Mutex<(usize, usize)>,
+    /** Turned round, as in a mirror: you, to yourself. */ mirror: AtomicBool,
+    /** How it's going, for the readout on its tile; and how many pictures have been shown since it was last looked at. */ pub stats: Mutex<String>, shown: AtomicUsize,
 }
 impl Show {
     pub fn room(&self, w: usize, h: usize) { self.want.store((w as u64) << 32 | h as u64, Relaxed); }
@@ -94,6 +96,36 @@ impl Streams {
     }
 }
 
+/// Your own camera, to see for yourself: decoded like anyone else's, and
+/// only while it's on screen. On a thread of its own, so a slow one never
+/// holds up what's sent.
+pub struct Own { to: SyncSender<(bool, Vec<u8>)>, show: Arc<Show>, /** Some were dropped: nothing more till a keyframe. */ wait: bool }
+impl Own {
+    pub fn new(who: &str, wake: Arc<dyn Fn() + Send + Sync>) -> Own {
+        let of: Of = (who.into(), false);
+        let show = show(&of);
+        show.mirror.store(true, Relaxed);
+        let (to, rx) = sync_channel::<(bool, Vec<u8>)>(8);
+        let s = show.clone();
+        let _ = std::thread::Builder::new().name("video".into()).spawn(move || {
+            let (mut dec, mut like): (Option<Decoder>, Option<Like>) = (None, None);
+            while let Ok((key, f)) = rx.recv() {
+                if s.want.load(Relaxed) == 0 || dec.as_ref().is_some_and(|d| d.dead.load(Relaxed)) { dec = None; }
+                if s.want.load(Relaxed) == 0 { continue; }
+                if key {
+                    let is = nals(&f).find(|n| n[0] & 31 == 7).and_then(Like::h264);
+                    if is.is_some() && is != like { (like, dec) = (is, None); *s.size.lock().unwrap() = is.map_or((0, 0), |l| (l.w, l.h)); }
+                    if let (None, Some(l)) = (&dec, like) { match Decoder::start(l, of.clone(), s.clone(), wake.clone()) { Ok(d) => { s.bad.lock().unwrap().clear(); dec = Some(d); } Err(e) => { log!("video: {e}"); *s.bad.lock().unwrap() = e; wake(); } } }
+                }
+                if let Some(d) = &mut dec { if !d.give(&f, None) { dec = None; } }
+            }
+        });
+        Own { to, show, wait: true }
+    }
+    pub fn give(&mut self, key: bool, f: Vec<u8>) { if self.wait && !key { return; } self.wait = self.to.try_send((key, f)).is_err(); }
+    pub fn say(&self, s: String) { *self.show.stats.lock().unwrap() = s; }
+}
+
 fn run(of: Of, rx: Receiver<Packet>, left: Arc<AtomicUsize>, crypt: Arc<Mutex<Crypt>>, ask: Arc<dyn Fn(&Of) + Send + Sync>, wake: Arc<dyn Fn() + Send + Sync>) {
     let show = show(&of);
     let (mut dec, mut like): (Option<Decoder>, Option<Like>) = (None, None);
@@ -101,6 +133,7 @@ fn run(of: Of, rx: Receiver<Packet>, left: Arc<AtomicUsize>, crypt: Arc<Mutex<Cr
     // Waiting for a keyframe, and when one was last asked for.
     let (mut wait, mut asked) = (true, None::<Instant>);
     let (mut frames, mut stamps, mut began, mut seen) = (Joiner::default(), Unwrap::default(), None::<Instant>, false);
+    let (mut came, mut bytes, mut lost, mut since) = (0, 0, 0, Instant::now());
     loop {
         let on = show.want.load(Relaxed) != 0;
         if !on { (dec, wait) = (None, true); } // (nothing's decoded that nobody sees)
@@ -110,12 +143,19 @@ fn run(of: Of, rx: Receiver<Packet>, left: Arc<AtomicUsize>, crypt: Arc<Mutex<Cr
         let most = Duration::from_millis(250);
         let first = match rx.recv_timeout(frames.wait(Instant::now()).map_or(most, |w| w.min(most))) { Ok(p) => Some(p), Err(RecvTimeoutError::Timeout) => None, Err(RecvTimeoutError::Disconnected) => return };
         let now = Instant::now();
+        if now - since >= Duration::from_secs(1) {
+            let s = (now - since).as_secs_f64();
+            let (w, h) = *show.size.lock().unwrap();
+            *show.stats.lock().unwrap() = format!("{w}×{h} · {} · {:.0} kbps\nreceived {:.0} fps → shown {:.0}{}", if like.is_some_and(|l| l.vp8) { "VP8" } else { "H.264" }, bytes as f64 * 8.0 / 1000.0 / s, came as f64 / s, show.shown.swap(0, Relaxed) as f64 / s, if lost > 0 { format!("\n{lost} lost") } else { String::new() });
+            (came, bytes, lost, since) = (0, 0, 0, now);
+        }
         let mut vp8 = first.as_ref().map(|p| p.vp8);
         for p in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())).take(400) { left.fetch_sub(1, Relaxed); vp8 = Some(p.vp8); frames.push(p, now); }
         let vp8 = vp8.unwrap_or(like.is_some_and(|l| l.vp8));
         while let Some((f, at, whole)) = frames.pop(now) {
             let cap = if of.1 { Some(stamps.ms(at, 90000.0)) } else { None };
             if !on { continue; }
+            (came, bytes, lost) = (came + whole as usize, bytes + f.len(), lost + !whole as usize);
             let slow = left.load(Relaxed) > 3000; // (a couple of seconds' worth)
             if !whole || slow {
                 if !wait { log!("video: {} {}'s {what}: waiting for a keyframe", if slow { "can't keep up with" } else { "lost part of" }, of.0); }
@@ -312,7 +352,9 @@ fn present(l: Like, of: Of, show: Arc<Show>, wake: Arc<dyn Fn() + Send + Sync>, 
         if want != 0 && made != want { if let Some(b) = &last {
             made = want;
             drop(g);
-            let p = tools.make(b, l, (want >> 32) as usize, (want & 0xffff_ffff) as usize);
+            let mut p = tools.make(b, l, (want >> 32) as usize, (want & 0xffff_ffff) as usize);
+            if show.mirror.load(Relaxed) { for r in p.px.chunks_exact_mut(p.w) { r.reverse(); } }
+            show.shown.fetch_add(1, Relaxed);
             *show.pic.lock().unwrap() = Some(p);
             wake();
             g = w.lock().unwrap();

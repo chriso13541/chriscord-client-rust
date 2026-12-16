@@ -132,6 +132,7 @@ fn cli() {
         Ev::Call(None) => println!("call none"),
         Ev::Call(Some(c)) => println!("call {} {} on {} {:?} code={} {:?}", c.board, c.channel, c.server, c.stage, c.code.replace(' ', ""), c.with),
         Ev::Speaking(u, on) => println!("speaking {u} {on}"),
+        Ev::Camera(s) => println!("cam {s:?}"),
         Ev::Mute(m, d) => println!("mute {m} {d}"),
         Ev::Moved { by, to } => println!("moved {to} by {by}"),
         Ev::List(p) => println!("list {} {} yours={} waiting={:?} diffs={:?} members={:?} history={:?}", p.state, p.code, p.yours, p.waiting, p.diffs, p.members.iter().map(|m| format!("{}{}{}", m.name, if m.owner { "*" } else if m.manager { "+" } else { "" }, if m.kind == "member" { "" } else { "~" })).collect::<Vec<_>>(), p.history.first()),
@@ -193,7 +194,8 @@ fn cli() {
             "list" => { let w = n(); let w = ["propose", "approve", "reject", "withdraw", "accept", "start", "invite"].into_iter().find(|x| *x == w).unwrap_or("?"); Cmd::List(w, json::Json::parse(a.split_once(' ').map_or("", |x| x.1)).unwrap_or_default()) }
             "watch" => { let who = n(); let on = n() == "1"; call::video::show(&(who.clone(), true)).room(640, 360); Cmd::WatchScreen { who, on, most: (n().parse().unwrap_or(0), n().parse().unwrap_or(0)) } }
             "camera" => { let who = n(); call::video::show(&(who, false)).room(640, 360); continue; }
-            "sharing" => { call::rtc::SHARE.store(n() == "1", std::sync::atomic::Ordering::Relaxed); continue; }
+// camera on [id [WxH [fps [encoder]]]], or off
+            "cam" => { let on = n() == "on"; let (id, rest) = (n(), n()); let mut w = rest.split(' ').map(String::from); let (size, fps, encoder) = (w.next().unwrap_or_default(), w.next().unwrap_or_default(), w.next().unwrap_or_default()); Cmd::Camera(on.then(|| call::camera::Want { id, size: size.split_once('x').map_or((0, 0), |(w, h)| (w.parse().unwrap_or(0), h.parse().unwrap_or(0))), fps: fps.parse().unwrap_or(0), encoder, again: false })) }
             "sendfile" => { let (w, f) = (n(), n()); Cmd::SendFile(std::fs::read(f).unwrap_or_default(), w == "screen", n().parse().unwrap_or(30.0)) }
             "mute" => Cmd::Mute(n() == "1", n() == "1"),
             "devices" => Cmd::Devices(n(), n()),
