@@ -193,6 +193,20 @@ and encodes it, like the camera's:
   The desktop's asked for half as many pictures again as are sent, at most: otherwise it copies one off the
   graphics card for every refresh of the screen, which a game pays for
 
+What goes through a pipe is scaled and made NV12 first (`capture/nv12.c`), which is what encoders work in:
+190 MB a second at 1080p60, where the Go client's BGRA is 500. On Wayland it's read straight from PipeWire's
+own buffers. Each job has a thread: `share-feed` scales and sends to FFmpeg, `share` takes what it's
+encoded, `share-sound` the sound and `share-low` looks after the smaller version. On two cores, at 60
+pictures a second, the app takes (in % of one core, and what it took done the Go client's way):
+
+| | Now | Before |
+|---|---|---|
+| A 1080p screen | 33 | 39 |
+| A 1440p one at 1080p | 50 | 77 |
+
+Leaving the pictures on the graphics card would save the rest, but FFmpeg can't be handed them by another
+program: the app would have to do NVENC's and VA-API's encoding itself.
+
 The smaller version is a second FFmpeg that only runs while someone wants it. The sound is everything
 the computer plays but this app: on Windows by leaving the app's process out, on Linux by taking the
 call's own sound back out of it (`echo.rs`). When the screen's taken away for a moment (a game going full

@@ -20,8 +20,8 @@ int pwcap_load(char *err, int errlen);
 // over), asking for about fps pictures a second. NULL on failure (err).
 pwcap *pwcap_open(int fd, uint32_t node, int fps, char *err, int errlen);
 
-// pwcap_frame scales the latest picture into dst (w x h, BGRA, tightly
-// packed), keeping its shape (black bars if it doesn't fit exactly).
+// pwcap_frame scales the latest picture into dst (w x h, NV12: nv12.h),
+// keeping its shape (black bars if it doesn't fit exactly).
 int pwcap_frame(pwcap *c, uint8_t *dst, int w, int h);
 
 // pwcap_size: the size of the pictures arriving (0x0 before the first).

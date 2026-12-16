@@ -238,7 +238,7 @@ impl App {
 
     /// Its controls: in the middle, or in the corner once there's a picture.
     /// Gives how much of the bottom edge they take.
-    pub fn share_tile(&mut self, a: Rect, still: bool) -> f64 {
+    pub fn share_tile(&mut self, a: Rect, inside: Rect, still: bool) -> f64 {
         let (Live::On(i), Some(w)) = (self.x.share.now.clone(), self.x.share.want.clone()) else { return 0.0 };
         let (look, small, mut taken) = (self.x.share.look, a.h < 130.0, 0.0);
         let name = if w.window { w.name.clone() } else if w.name == "Screen or window" || w.name == "Your screen" { "your screen".into() } else { w.name.clone() };
@@ -250,9 +250,9 @@ impl App {
             // (Pictures of them where there's no room for words beside the name.)
             let words = a.w > room + 190.0;
             taken = if words { room } else { 102.0 } + 8.0;
-            let mut x = a.right() - taken;
+            let mut x = inside.right() - taken;
             for (t, icon, what) in all {
-                let b = r(x, a.bottom() - 36.0, if words { wide(t) } else { 30.0 }, 28.0);
+                let b = r(x, inside.bottom() - 36.0, if words { wide(t) } else { 30.0 }, 28.0);
                 let hot = self.hot(b);
                 self.g.round(b, 6.0, match (what, hot) { ("share", true) => rgb(0xe04038), ("share", _) => rgb(0xc9302c), (_, true) => 0x000000d1, _ => 0x00000099 });
                 if words { self.g.centre(t, b, st(12.8, 700), WHITE); } else { self.g.icon(icon, b.x + 6.5, b.y + 5.5, 17.0, WHITE); }

@@ -78,7 +78,9 @@ pub fn fit(w: usize, h: usize, height: usize) -> (usize, usize) {
 }
 /// For pictures made here: FFmpeg goes by when each arrives, so one that
 /// would be late can be left out without the rest coming out behind.
-fn raw(w: usize, h: usize, fps: u32) -> Vec<String> { ["-f", "rawvideo", "-pixel_format", "bgra", "-video_size", &format!("{w}x{h}"), "-framerate", &fps.to_string(), "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"].map(String::from).into() }
+/// They're NV12, what every encoder works in: 190 MB a second at 1080p60
+/// rather than 500, and nothing left for FFmpeg to convert.
+fn raw(w: usize, h: usize, fps: u32) -> Vec<String> { ["-f", "rawvideo", "-color_range", "tv", "-colorspace", "bt470bg", "-pixel_format", "nv12", "-video_size", &format!("{w}x{h}"), "-framerate", &fps.to_string(), "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"].map(String::from).into() }
 
 /// When each picture made here is due. One that's missed its turn is
 /// dropped: sending it late would only put the rest further behind.
@@ -153,7 +155,9 @@ fn flow(input: Input, enc: &'static str, fps: u32, stop: &Arc<AtomicBool>, kid: 
     let f = crate::player::ffmpeg().ok_or("there's no FFmpeg")?;
     let mut how = encoding(enc, bits(input.w, input.h, fps), fps, true);
     // NVENC takes the screen's own colours, and changes them on the card.
-    if enc == "h264_nvenc" { if let Some(i) = how.iter().position(|a| a == "-pix_fmt") { how[i + 1] = "bgra".into(); } }
+    // (What's made here has been changed already.)
+    let take = if input.feed.is_some() { Some("nv12") } else if enc == "h264_nvenc" { Some("bgra") } else { None };
+    if let (Some(t), Some(i)) = (take, how.iter().position(|a| a == "-pix_fmt")) { how[i + 1] = t.into(); }
     let mut c = Command::new(f);
     c.args(["-hide_banner", "-loglevel", "error"]);
     if input.feed.is_none() { c.arg("-nostdin"); }
@@ -176,7 +180,7 @@ fn flow(input: Input, enc: &'static str, fps: u32, stop: &Arc<AtomicBool>, kid: 
     };
     let err = std::thread::spawn(move || { let mut b = vec![]; let _ = err.by_ref().take(8192).read_to_end(&mut b); let _ = std::io::copy(&mut err, &mut std::io::sink()); String::from_utf8_lossy(&b).into_owned() });
     let over = Arc::new(AtomicBool::new(false));
-    let feeding = input.feed.zip(to).map(|(f, mut to)| { let (s, o) = (stop.clone(), over.clone()); std::thread::spawn(move || f(&mut to, &|| !s.load(Relaxed) && !o.load(Relaxed))) });
+    let feeding = input.feed.zip(to).map(|(f, mut to)| { let (s, o) = (stop.clone(), over.clone()); crate::call::video::roomy(&to); std::thread::Builder::new().name("share-feed".into()).spawn(move || f(&mut to, &|| !s.load(Relaxed) && !o.load(Relaxed))).expect("no thread") });
     let late = Arc::new(AtomicBool::new(false));
     let first = Arc::new(AtomicBool::new(false));
     { let (first, late, over, kid) = (first.clone(), late.clone(), over.clone(), Arc::downgrade(kid)); std::thread::spawn(move || { for _ in 0..100 { std::thread::sleep(Duration::from_millis(100)); if over.load(Relaxed) { return; } } if !first.load(Relaxed) { if let Some(k) = kid.upgrade() { if let Some(k) = k.lock().unwrap().as_mut() { late.store(true, Relaxed); let _ = k.kill(); } } } }); }
@@ -357,7 +361,7 @@ fn low(i: Arc<Inner>) {
         going = Some((stop, std::thread::spawn(move || {
             let go = || -> Res<()> {
                 let enc = encoder(&j.w.encoder)?;
-                let input = if fed { Input { args: [raw(mw, mh, fps), vec!["-vf".into(), format!("scale={w}:{h}:flags=bilinear")]].concat(), w, h, feed: Some(j.tee.clone().feed(mw * mh * 4, fps)) } } else { sys::input(&j.w, want.0, fps, way, &Default::default(), &s)? };
+                let input = if fed { Input { args: [raw(mw, mh, fps), vec!["-vf".into(), format!("scale={w}:{h}:flags=bilinear")]].concat(), w, h, feed: Some(j.tee.clone().feed(mw * mh * 3 / 2, fps)) } } else { sys::input(&j.w, want.0, fps, way, &Default::default(), &s)? };
                 log!("screen: a smaller version too, {}×{} at {fps}", input.w, input.h);
                 let mut clock = Clock::default();
                 flow(input, enc, fps, &s, &j.low_kid, &mut |ts, key, au| { (j.send)(LOW, clock.at(ts, now_ms()), &au); j.since[1].lock().unwrap().add(&au, key); })

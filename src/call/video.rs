@@ -295,14 +295,13 @@ const WAITING: usize = 14;
 
 /// Room for more of a picture at a time between FFmpeg and here: far fewer
 /// turns each for the two of them (64 KB is usual, and a picture's 3 MB).
-fn roomy(_p: &std::process::ChildStdout) {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
-        const F_SETPIPE_SZ: i32 = 1031;
-        unsafe { fcntl(_p.as_raw_fd(), F_SETPIPE_SZ, 1 << 20); }
-    }
+#[cfg(not(target_os = "linux"))]
+pub fn roomy<T>(_: &T) {}
+#[cfg(target_os = "linux")]
+pub fn roomy(p: &impl std::os::fd::AsRawFd) {
+    unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
+    const F_SETPIPE_SZ: i32 = 1031;
+    unsafe { fcntl(p.as_raw_fd(), F_SETPIPE_SZ, 1 << 20); }
 }
 
 impl Decoder {

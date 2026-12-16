@@ -23,10 +23,10 @@ fn capture() {
     println!("cargo:rerun-if-changed=capture");
     match std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default().as_str() {
         "windows" => {
-            cc::Build::new().files(["screen_gdi_windows", "screen_dxgi_windows", "sysaudio_windows"].map(|f| format!("capture/{f}.c"))).flag_if_supported("/utf-8").warnings(false).compile("capture");
+            cc::Build::new().files(["nv12", "screen_gdi_windows", "screen_dxgi_windows", "sysaudio_windows"].map(|f| format!("capture/{f}.c"))).flag_if_supported("/utf-8").warnings(false).compile("capture");
             for l in ["gdi32", "user32", "ole32"] { println!("cargo:rustc-link-lib={l}"); }
         }
-        "linux" => cc::Build::new().file("capture/pwcapture_linux.c").include("capture/include").define("_REENTRANT", None).opt_level(2).warnings(false).compile("capture"),
+        "linux" => cc::Build::new().files(["capture/nv12.c", "capture/pwcapture_linux.c"]).include("capture/include").define("_REENTRANT", None).opt_level(2).warnings(false).compile("capture"),
         _ => {}
     }
 }

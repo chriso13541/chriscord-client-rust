@@ -294,7 +294,22 @@ impl App {
             if t.kind == Kind::Screen && !mine { self.window_note(&t.user, a); }
         }
         if t.kind != Kind::Face && watched && a.w > 180.0 && (!mine || self.x.share.look) && self.own("audio", "videoStats", 0) != 0 { self.tile_stats(t, a); }
-        let own = if mine { self.share_tile(a, still) } else { 0.0 };
+        // Fullscreen, it's as a video player has them: along the bottom, with
+        // the way out in the corner, for as long as the mouse is moving.
+        let mut inside = a;
+        if full && !still {
+            let h = 110.0f64.min(a.h);
+            self.g.shade(r(a.x, a.bottom() - h, a.w, h), 0.0, 0x00000000, 0x000000b3, true);
+            let b = r(a.right() - 170.0, a.bottom() - 48.0, 158.0, 36.0);
+            let hot = self.hot(b);
+            self.g.round(b, 7.0, if hot { 0xffffff40 } else { 0xffffff24 });
+            self.g.icon("fullscreen_exit", b.x + 10.0, b.y + 7.0, 22.0, WHITE);
+            let l = self.g.layout("Exit fullscreen", st(13.6, 700), &[]);
+            self.g.draw(&l, b.x + 40.0, b.mid().1 - l.h / 2.0, WHITE);
+            self.hit(b, Act::Do("tile-full", t.id.clone()), Cursor::Hand, "");
+            inside = r(a.x, a.y, a.w - 174.0, a.h - 10.0);
+        }
+        let own = if mine { self.share_tile(a, inside, still) } else { 0.0 };
         // Whose it is.
         let chip = !still;
         if chip {
@@ -304,7 +319,7 @@ impl App {
             let flags: Vec<(&str, Col)> = if t.kind == Kind::Screen { vec![] } else { [(m || d || sm, "mic_off", sm), (d || sd, "headset_off", sd)].iter().filter(|f| f.0).map(|f| (f.1, if f.2 { rgb(0xc77dff) } else { rgb(0xf47373) })).collect() };
             let more = if t.kind == Kind::Screen { 36.0 } else { flags.len() as f64 * 18.0 };
             let l = self.g.layout(&n, st(12.8, 600).max((a.w - 60.0 - more - own).max(20.0)), &[]);
-            let c = r(a.x + 8.0, a.bottom() - 32.0, l.w + 40.0 + more, 24.0);
+            let c = r(a.x + 8.0, inside.bottom() - 32.0, l.w + 40.0 + more, 24.0);
             self.g.round(c, 4.0, 0x00000099);
             self.avatar(&t.user.clone(), c.x + 8.0, c.y + 3.0, 18.0, 10.0, 1.0);
             self.g.draw(&l, c.x + 32.0, c.mid().1 - l.h / 2.0, WHITE);
@@ -312,7 +327,7 @@ impl App {
             if t.kind == Kind::Screen { let b = r(x + 2.0, c.y + 5.0, 30.0, 14.0); self.g.round(b, 3.0, LIVE); self.g.centre("LIVE", b, st(9.9, 800).spacing(0.3), WHITE); }
             for (i, col) in flags { self.g.icon(i, x, c.y + 4.5, 15.0, col); x += 18.0; }
         }
-        if (!mine || self.x.share.look) && t.kind != Kind::Face && watched && (hot && !full || full && !still) { self.tile_tools(t, a, full); }
+        if (!mine || self.x.share.look) && t.kind != Kind::Face && watched && (hot && !full || full && !still) { self.tile_tools(t, a, inside, full); }
         let talking = t.kind != Kind::Screen && self.talking.get(&t.user).is_some_and(|s| s.0);
         if !full { self.g.pop(); if talking { self.g.border(a, q, 2.0, GREEN); } }
     }
@@ -326,7 +341,7 @@ impl App {
         for (i, l) in v.iter().enumerate() { self.g.draw(l, b.x + 8.0, b.y + 5.0 + i as f64 * 15.0, 0xccffeeff); }
     }
     /// What can be done with one, shown while it's pointed at.
-    fn tile_tools(&mut self, t: &Tile, a: Rect, full: bool) {
+    fn tile_tools(&mut self, t: &Tile, a: Rect, inside: Rect, full: bool) {
         let solo = self.x.stage.solo.as_ref() == Some(&t.id);
         let mut x = a.x + 8.0;
         let mut one = |s: &mut App, icon: &'static str, words: &str, act: Act, tip: &'static str, red: bool| {
@@ -341,14 +356,14 @@ impl App {
             x += b.w + 6.0;
         };
         if !full { one(self, if solo { "fullscreen_exit" } else { "open_in_full" }, "", Act::Do("tile-solo", t.id.clone()), if solo { "Show everyone again" } else { "Expand — show just this, as big as it goes" }, false); }
-        one(self, if full { "fullscreen_exit" } else { "fullscreen" }, "", Act::Do("tile-full", t.id.clone()), if full { "Exit fullscreen (Esc)" } else { "Fullscreen" }, false);
+        if !full { one(self, "fullscreen", "", Act::Do("tile-full", t.id.clone()), "Fullscreen", false); }
         if t.kind != Kind::Screen || t.user == self.me { return; }
         one(self, "stop_screen_share", if a.w > 260.0 { "Stop watching" } else { "" }, Act::Do("tile-unwatch", t.user.clone()), "Stop receiving this stream", true);
         // Its sound has a volume of its own, apart from their voice.
         if a.w < 250.0 || a.h < 90.0 { return; }
         let p = self.prefs.get("people").get(&format!("screen:{}", t.user));
         let (v, off) = (if p.get("volume").is_null() { 100 } else { p.i("volume") }, p.b("muted"));
-        let b = r(a.right() - 138.0, a.bottom() - 36.0, 130.0, 28.0);
+        let b = r(inside.right() - 138.0, inside.bottom() - 36.0, 130.0, 28.0);
         self.g.round(b, 6.0, 0x000000a6);
         let m = r(b.x + 4.0, b.y + 2.0, 24.0, 24.0);
         self.g.icon(if off || v == 0 { "volume_off" } else { "volume_up" }, m.x + 3.0, m.y + 3.0, 18.0, WHITE);

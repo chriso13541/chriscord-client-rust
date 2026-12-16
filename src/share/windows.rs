@@ -290,6 +290,14 @@ pub fn input(want: &Want, height: usize, fps: u32, way: Way, tee: &Arc<Tee>, _: 
     if !filter("gfxcapture") { return Err("this FFmpeg has no Windows Graphics Capture".into()); }
     Ok(wgc("hwnd", w, h))
 }
+/// capture/nv12.c, for pictures that are the right size already.
+#[repr(C)]
+struct Nv12 { _state: [usize; 24] }
+unsafe extern "C" { fn nv12_from(s: *mut Nv12, src: *const u8, stride: c_int, sw: c_int, sh: c_int, rgb: c_int, dst: *mut u8, w: c_int, h: c_int) -> c_int; }
+impl Default for Nv12 { fn default() -> Nv12 { Nv12 { _state: [0; 24] } } }
+impl Nv12 {
+    fn make(&mut self, f: &[u8], w: usize, h: usize, to: &mut [u8]) { assert!(f.len() >= w * h * 4 && to.len() >= w * h * 3 / 2); unsafe { nv12_from(self, f.as_ptr(), (w * 4) as c_int, w as c_int, h as c_int, 0, to.as_mut_ptr(), w as c_int, h as c_int); } }
+}
 /// Copies a window (or, with none, that part of the desktop) a picture at a time.
 fn copy(win: usize, at: Rect, w: usize, h: usize, fps: u32, tee: Arc<Tee>) -> Feed {
     Box::new(move |out, on| {
@@ -299,6 +307,7 @@ fn copy(win: usize, at: Rect, w: usize, h: usize, fps: u32, tee: Arc<Tee>) -> Fe
         if c.0.is_null() { std::mem::forget(c); return Err("Windows couldn't set up copying it".into()); }
         let f = unsafe { std::slice::from_raw_parts(gdicap_bits(c.0), w * h * 4) };
         let (mut pace, mut failed, mut first) = (Pace::new(fps), 0, true);
+        let (mut n, mut s) = (vec![0u8; w * h * 3 / 2], Nv12::default());
         while pace.next(on) {
             match unsafe { gdicap_frame(c.0, 1) } {
                 0 => failed = 0,
@@ -307,8 +316,9 @@ fn copy(win: usize, at: Rect, w: usize, h: usize, fps: u32, tee: Arc<Tee>) -> Fe
                 _ => {} // (minimised: the last picture goes on)
             }
             first = false;
-            tee.offer(f);
-            if out.write_all(f).is_err() { break; }
+            s.make(f, w, h, &mut n);
+            tee.offer(&n);
+            if out.write_all(&n).is_err() { break; }
         }
         Ok(())
     })

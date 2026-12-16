@@ -121,7 +121,7 @@ pub fn input(height: usize, fps: u32, tee: &Arc<Tee>, stop: &Arc<AtomicBool>) ->
     let (w, h) = fit(w, h, height);
     let tee = tee.clone();
     Ok(Input { args: raw(w, h, fps), w, h, feed: Some(Box::new(move |out, on| {
-        let mut f = [0u8, 0, 0, 255].repeat(w * h);
+        let mut f = [vec![16u8; w * h], vec![128; w * h / 2]].concat(); // (black)
         let mut pace = Pace::new(fps);
         let mut r = Ok(());
         while pace.next(on) {
