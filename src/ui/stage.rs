@@ -21,7 +21,7 @@ struct Tile { id: String, user: String, kind: Kind }
 #[derive(Default)]
 pub struct Stage {
     /** Whose screens you're watching; whose to watch again if they're back by then. */ watch: HashSet<String>, again: HashMap<String, Instant>,
-    /** The big ones, in the order they were picked; the only one, if one is. */ focus: Vec<String>, solo: Option<String>,
+    /** The big ones, in the order they were picked; the only one, if one is. */ focus: Vec<String>,
     /** The call fills the main part of the window; its pictures are folded away; one fills the screen. */ pub view: bool, folded: bool, pub full: Option<String>,
     pics: HashMap<String, Image>,
     /** Where each is, what of it shows and what's behind it: to draw only it again. */ pub spots: Vec<(String, Kind, Rect, Rect, Vec<u32>)>, fresh: HashSet<String>,
@@ -120,7 +120,7 @@ impl App {
         s.most = most;
         if on { s.watch.insert(u.into()); s.again.remove(u); } else { s.watch.remove(u); s.pics.remove(&id); }
         // One you open gets the big spot, beside any others that have it.
-        if on && focus { if s.focus.len() > 1 { s.focus.retain(|f| *f != id); s.focus.push(id.clone()); } else { s.focus = vec![id.clone()]; } } else if !on { s.focus.retain(|f| *f != id); if s.solo.as_ref() == Some(&id) { s.solo = None; } }
+        if on && focus { if s.focus.len() > 1 { s.focus.retain(|f| *f != id); s.focus.push(id.clone()); } else { s.focus = vec![id.clone()]; } } else if !on { s.focus.retain(|f| *f != id); }
         if !on { video::show(&(u.into(), true)).room(0, 0); if self.x.stage.full.as_ref() == Some(&id) { self.stage_full(None); } }
         self.send(Cmd::WatchScreen { who: u.into(), on, most });
         self.dirty = true;
@@ -178,14 +178,11 @@ impl App {
         let mut tiles = self.stage_tiles();
         let s = &mut self.x.stage;
         s.top = a.y;
-        if tiles.is_empty() { s.focus.clear(); s.solo = None; return 0.0; }
-        if s.solo.as_ref().is_some_and(|o| !tiles.iter().any(|t| t.id == *o && (t.kind == Kind::Camera || t.kind == Kind::Screen && (s.watch.contains(&t.user) || t.user == self.me)))) { s.solo = None; }
+        if tiles.is_empty() { s.focus.clear(); return 0.0; }
         s.focus.retain(|f| tiles.iter().any(|t| t.id == *f));
-        let people = tiles.len();
-        if let Some(o) = s.solo.clone() { tiles.retain(|t| t.id == o); }
-        let (view, folded, solo) = (s.view, s.folded && !s.view, s.solo.is_some());
+        let (view, folded) = (s.view, s.folded && !s.view);
         // The focused ones first, in the order they were picked.
-        let focus = if solo { vec![] } else { s.focus.clone() };
+        let focus = s.focus.clone();
         tiles.sort_by_key(|t| focus.iter().position(|f| *f == t.id).unwrap_or(usize::MAX));
         let want = self.prefs.i("stage_h") as f64;
         let h = if view { a.h } else if folded { 34.0 } else { (if want > 0.0 { want } else { a.h * 0.42 }).clamp(150.0, (a.h * 0.75).max(150.0)) };
@@ -195,23 +192,11 @@ impl App {
         // Its own line: what this is, who's in it, and the ways to change it.
         let cy = b.y + 18.0;
         self.g.icon("videocam", b.x + 12.0, cy - 8.0, 16.0, muted());
-        let t = if solo { "EXPANDED —" } else if self.prefs.b("streams_only") && tiles.iter().all(|t| t.kind == Kind::Screen) { "STREAMS ONLY —" } else if view { "CALL —" } else if tiles.iter().any(|t| t.kind == Kind::Screen) { "VIDEO —" } else { "CAMERAS —" };
+        let t = if self.prefs.b("streams_only") && tiles.iter().all(|t| t.kind == Kind::Screen) { "STREAMS ONLY —" } else if view { "CALL —" } else if tiles.iter().any(|t| t.kind == Kind::Screen) { "VIDEO —" } else { "CAMERAS —" };
         let mut x = b.x + 34.0;
         x += self.g.textc(t, x, cy, st(12.5, 700).spacing(0.4), muted()) + 6.0;
         let mut right = b.right() - 12.0;
         if !view { right -= 26.0; self.tool(if folded { "expand_more" } else { "expand_less" }, r(right, cy - 12.0, 24.0, 24.0), 20.0, muted(), Act::Do("stage-fold", String::new()), if folded { "Show cameras" } else { "Hide cameras" }); }
-        right -= 26.0;
-        self.tool(if view { "chat_bubble" } else { "grid_view" }, r(right, cy - 12.0, 24.0, 24.0), 18.0, muted(), Act::Do("stage-view", String::new()), if view { "Back to the chat" } else { "Call view — hide the chat" });
-        if solo && people > 1 {
-            let l = self.g.layout("Show everyone", st(12.0, 700), &[]);
-            let q = r(right - l.w - 46.0, cy - 12.0, l.w + 38.0, 24.0);
-            let hot = self.hot(q);
-            self.g.round(q, 5.0, if hot { accent() } else { bg3() });
-            self.g.icon("group", q.x + 9.0, cy - 7.5, 15.0, if hot { WHITE } else { strong() });
-            self.g.draw(&l, q.x + 29.0, cy - l.h / 2.0, if hot { WHITE } else { strong() });
-            self.hit(q, Act::Do("stage-all", String::new()), Cursor::Hand, "Show everyone in the call again");
-            right = q.x;
-        }
         let mut names: Vec<String> = vec![];
         for t in &tiles { let n = if t.user == self.me { format!("{} (you)", self.display(&t.user)) } else { self.display(&t.user) }; if !names.contains(&n) { names.push(n); } }
         self.g.textc(&names.join(", "), x, cy, st(12.5, 600).max((right - x - 10.0).max(10.0)), ink());
@@ -340,38 +325,43 @@ impl App {
         self.g.round(b, 5.0, 0x000000b8);
         for (i, l) in v.iter().enumerate() { self.g.draw(l, b.x + 8.0, b.y + 5.0 + i as f64 * 15.0, 0xccffeeff); }
     }
-    /// What can be done with one, shown while it's pointed at.
+    /// What can be done with one, shown while it's pointed at: fullscreen and,
+    /// for someone's stream, how loud it is (apart from their voice) and an end
+    /// to it. Fullscreen they're along the bottom, beside the way out.
     fn tile_tools(&mut self, t: &Tile, a: Rect, inside: Rect, full: bool) {
-        let solo = self.x.stage.solo.as_ref() == Some(&t.id);
-        let mut x = a.x + 8.0;
-        let mut one = |s: &mut App, icon: &'static str, words: &str, act: Act, tip: &'static str, red: bool| {
-            let l = s.g.layout(words, st(12.8, 700), &[]);
-            let b = r(x, a.y + 8.0, if words.is_empty() { 34.0 } else { l.w + 42.0 }, 32.0);
-            if b.right() > a.right() - 4.0 { return; }
-            let hot = s.hot(b);
-            s.g.round(b, 6.0, if hot { if red { rgb(0xc9302c) } else { 0x000000d9 } } else { 0x000000a6 });
-            s.g.icon(icon, b.x + 8.0, b.y + 7.0, 18.0, WHITE);
-            if !words.is_empty() { s.g.draw(&l, b.x + 32.0, b.mid().1 - l.h / 2.0, WHITE); }
-            s.hit(b, act, Cursor::Hand, tip);
-            x += b.w + 6.0;
-        };
-        if !full { one(self, if solo { "fullscreen_exit" } else { "open_in_full" }, "", Act::Do("tile-solo", t.id.clone()), if solo { "Show everyone again" } else { "Expand — show just this, as big as it goes" }, false); }
-        if !full { one(self, "fullscreen", "", Act::Do("tile-full", t.id.clone()), "Fullscreen", false); }
-        if t.kind != Kind::Screen || t.user == self.me { return; }
-        one(self, "stop_screen_share", if a.w > 260.0 { "Stop watching" } else { "" }, Act::Do("tile-unwatch", t.user.clone()), "Stop receiving this stream", true);
-        // Its sound has a volume of its own, apart from their voice.
-        if a.w < 250.0 || a.h < 90.0 { return; }
+        let stream = t.kind == Kind::Screen && t.user != self.me;
+        let words = a.w > 380.0; // (only pictures of them on a small one)
+        let stop = self.g.layout(if words { "Stop watching" } else { "" }, st(12.8, 700), &[]);
+        let (wf, wv, ws) = (34.0, if words { 136.0 } else { 34.0 }, if words { stop.w + 42.0 } else { 34.0 });
+        let (mut x, y) = if full { (inside.right() - wv - 6.0 - ws, a.bottom() - 46.0) } else { (a.x + 8.0, a.y + 8.0) };
+        if !full {
+            let b = r(x, y, wf, 32.0);
+            self.g.round(b, 6.0, if self.hot(b) { 0x000000d9 } else { 0x000000a6 });
+            self.g.icon("fullscreen", b.x + 8.0, b.y + 7.0, 18.0, WHITE);
+            self.hit(b, Act::Do("tile-full", t.id.clone()), Cursor::Hand, "Fullscreen (or double-click)");
+            x += wf + 6.0;
+        }
+        if !stream { return; }
         let p = self.prefs.get("people").get(&format!("screen:{}", t.user));
         let (v, off) = (if p.get("volume").is_null() { 100 } else { p.i("volume") }, p.b("muted"));
-        let b = r(inside.right() - 138.0, inside.bottom() - 36.0, 130.0, 28.0);
+        let b = r(x, y, wv, 32.0);
+        let m = r(b.x, b.y, 34.0, 32.0);
         self.g.round(b, 6.0, 0x000000a6);
-        let m = r(b.x + 4.0, b.y + 2.0, 24.0, 24.0);
-        self.g.icon(if off || v == 0 { "volume_off" } else { "volume_up" }, m.x + 3.0, m.y + 3.0, 18.0, WHITE);
+        self.hit(b, Act::Do("noop", String::new()), Cursor::Arrow, ""); // (beside the line isn't the picture)
+        self.g.icon(if off || v == 0 { "volume_off" } else { "volume_up" }, m.x + 8.0, m.y + 7.0, 18.0, WHITE);
         self.hit(m, Act::Do("tile-hush", t.user.clone()), Cursor::Hand, if off { "Unmute stream" } else { "Mute stream" });
-        let s = r(b.x + 32.0, b.y + 5.0, 90.0, 18.0);
-        self.track(s, if off { 0.0 } else { v as f64 / 200.0 });
-        self.hit(s.grow(3.0), Act::Slide("tile-loud", t.user.clone()), Cursor::Hand, "");
-        self.slides.insert("tile-loud", (s, 0.0, 200.0));
+        if words {
+            let s = r(b.x + 36.0, b.y + 7.0, 90.0, 18.0);
+            self.track(s, if off { 0.0 } else { v as f64 / 200.0 });
+            self.hit(s.grow(4.0), Act::Slide("tile-loud", t.user.clone()), Cursor::Hand, "");
+            self.slides.insert("tile-loud", (s, 0.0, 200.0));
+        }
+        x += wv + 6.0;
+        let b = r(x, y, ws, 32.0);
+        self.g.round(b, 6.0, if self.hot(b) { rgb(0xc9302c) } else { 0x000000a6 });
+        self.g.icon("stop_screen_share", b.x + 8.0, b.y + 7.0, 18.0, WHITE);
+        self.g.draw(&stop, b.x + 32.0, b.mid().1 - stop.h / 2.0, WHITE);
+        self.hit(b, Act::Do("tile-unwatch", t.user.clone()), Cursor::Hand, "Stop watching this stream");
     }
     /// Why a shared window's picture may have stopped.
     fn window_note(&mut self, u: &str, a: Rect) {
@@ -424,15 +414,14 @@ impl App {
                 if self.x.stage.full.is_none() { let beside = self.mods.ctrl; self.stage_focus(arg, beside); }
                 if twice { if real { let on = self.x.stage.full.is_none(); self.stage_full(on.then(|| arg.into())); } }
             }
+            "noop" => {}
             "tile-beside" => self.stage_focus(arg, true),
             "tile-big" => self.stage_focus(arg, false),
             "tile-none" => self.x.stage.focus.clear(),
             "tile-watch" => self.stage_watch(arg, true, true),
             "tile-unwatch" => self.stage_watch(arg, false, false),
-            "tile-solo" => { let s = &mut self.x.stage; s.solo = if s.solo.as_deref() == Some(arg) { None } else { s.focus.clear(); Some(arg.into()) }; }
             "tile-full" => { let on = self.x.stage.full.is_none(); self.stage_full(on.then(|| arg.into())); }
             "tile-hush" => { let p = self.prefs.at("people").at(&format!("screen:{arg}")); let on = !p.b("muted"); p.set("muted", on); self.save_prefs(); }
-            "stage-all" => self.x.stage.solo = None,
             "stage-fold" => { let s = &mut self.x.stage; s.folded = !s.folded; }
             "stage-view" => { let on = !self.x.stage.view && self.in_call_here(); self.x.stage.view = on; if on { self.focus(None); } else { self.focus(Some(Box_::Compose)); } }
             "streams-only" => { let on = !self.prefs.b("streams_only"); self.prefs.set("streams_only", on); self.save_prefs(); }

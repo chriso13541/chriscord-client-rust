@@ -56,6 +56,8 @@
 - Your own camera: which one, its size, rate and encoder, with a preview and what each computer can
   do; seen as in a mirror; a button, a keybind and sounds; figures on the tiles if you want them.
   Changing a setting goes over to it at once. It stays on through a dropped connection
+- Saved servers of each account's own (`accounts/<fingerprint>/servers.json`), the old shared list split up
+  the same way, and what's left in it offered on the server list
 - Sharing your screen or one window, with its sound: a picker with thumbnails, size and rate, changed
   or swapped while it goes on; a smaller second version for whoever wants less; who's watching; a
   preview; a warning when a shared window is behind others or minimised. Nobody hears themselves back.

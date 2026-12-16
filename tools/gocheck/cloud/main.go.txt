@@ -53,7 +53,7 @@ func main() {
 	show := func(acct *Account) {
 		dir := accountsDir() + "/" + acct.Slug
 		set, _ := os.ReadFile(dir + "/" + clientSettingsFile)
-		sv, _ := json.Marshal(loadServers())
+		sv, _ := json.Marshal(loadServers(acct.Slug))
 		m, _ := os.ReadFile(dir + "/account.json")
 		fmt.Printf("account %s %s\nsettings %s\nservers %s\nmeta %s\n", hex.EncodeToString(acct.PublicKey), hex.EncodeToString(acct.PrivateKey.Seed()), compact(set), sv, compact(m))
 	}
@@ -63,13 +63,18 @@ func main() {
 		check(err)
 		a.account = acct
 		a.servers = []SavedServer{{Domain: "go.example.com", ServerKey: "k", DisplayName: "From Go"}}
-		saveServers(a.servers)
+		saveServers(acct.Slug, a.servers)
 		check(os.WriteFile(accountsDir()+"/"+acct.Slug+"/"+clientSettingsFile, []byte(`{"spellcheck":false,"notes":{"a":[1,2.50,"<&>"]}}`), 0600))
 		k, err := a.cloud.Link(arg[2], arg[3], arg[4])
 		check(err)
 		check(a.cloud.Sync())
 		fmt.Println("recovery", k)
 		show(acct)
+	case "lists": // an account's slug: its servers, and those it's offered
+		mine := loadServers(arg[1])
+		sv, _ := json.Marshal(mine)
+		old, _ := json.Marshal(oldServersFor(arg[1], mine))
+		fmt.Printf("servers %s\nold %s\n", sv, old)
 	case "signin":
 		acct, err := a.cloud.SignIn(arg[1], arg[2])
 		check(err)

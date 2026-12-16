@@ -65,7 +65,7 @@ pub fn revoke(id: &Identity, key: &str) -> Res<String> {
     save(slug, v)?;
     let r = jobj! { "bot_key": key, "maker_key": &id.id, "at": at, "sig": id.sign(&message("revoke", &[key, &id.id, &at.to_string()])) };
     let (mut dropped, mut failed) = (0, vec![]);
-    let asks: Vec<_> = account::servers().into_iter().map(|s| { let r = r.clone(); (s.domain.clone(), std::thread::spawn(move || Http::new(&s.domain, "").json("POST", "/api/bots/revoke", Some(&r)))) }).collect();
+    let asks: Vec<_> = account::servers(slug).into_iter().map(|s| { let r = r.clone(); (s.domain.clone(), std::thread::spawn(move || Http::new(&s.domain, "").json("POST", "/api/bots/revoke", Some(&r)))) }).collect();
     for (d, t) in asks { match t.join() { Ok(Ok(j)) => dropped += j.b("here") as usize, Ok(Err(e)) if matches!(e.status(), 404 | 405) => {} _ => failed.push(d) } }
     Ok(format!("{name} is revoked.{}{}", match dropped { 0 => String::new(), 1 => " One server dropped it.".into(), n => format!(" {n} servers dropped it.") },
         if failed.is_empty() { String::new() } else { format!(" Couldn't reach {} — it'll still work there until it's removed.", failed.join(", ")) }))

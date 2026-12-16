@@ -431,8 +431,8 @@ impl App {
             Ev::Web(u, d) => { let k = format!("web:{u}"); self.unpack(if self.x.view.key() == k { motion::Slot::View(k) } else { motion::Slot::Web(u) }, d); }
             Ev::Identity(u, j) => { self.x.who.insert(u, j); }
             Ev::Download { id, state } => self.loaded(id, state),
-            Ev::LoggedOut => { self.set = None; self.tried_auto = false; self.screen = Screen::Gate; self.leave(); self.focus(Some(Box_::Pass)); }
-            Ev::Servers(s) => { self.servers = s; if self.screen == Screen::Servers && !self.tried_auto { self.tried_auto = true; if let Some(i) = self.servers.iter().position(|s| self.is_auto(&s.domain)) { self.act(Act::Join(i)); } } }
+            Ev::LoggedOut => { self.set = None; self.servers.clear(); self.x.old.clear(); self.x.old_off.clear(); self.tried_auto = false; self.screen = Screen::Gate; self.leave(); self.focus(Some(Box_::Pass)); }
+            Ev::Servers(s, old) => { self.servers = s; self.x.old = old; self.x.old_off.retain(|d| self.x.old.iter().any(|s| s.domain == *d)); if self.screen == Screen::Servers && !self.tried_auto { self.tried_auto = true; if let Some(i) = self.servers.iter().position(|s| self.is_auto(&s.domain)) { self.act(Act::Join(i)); } } }
             Ev::Connecting(d) => { self.joining = d; self.error.clear(); }
             Ev::ConnectFailed(w) => { self.joining.clear(); self.error = w.clone(); self.offline = false; if self.screen == Screen::Chat { self.leave(); self.screen = Screen::Servers; } if self.dialog.is_none() { self.toast(w); } }
             Ev::Connected { domain, name, me } => {
@@ -1001,7 +1001,7 @@ impl App {
             Act::Suggest(i) => { self.accept(Some(i)); }
             Act::Plugin(id) => { let open = matches!(&self.dialog, Some(Dialog::Plugin(p)) if *p == id); if open { self.act(Act::CloseDialog); } else { self.x.pop_scroll = 0.0; self.dialog = Some(Dialog::Plugin(id)); self.focus(None); } }
             Act::Call(b) => self.call_click(b),
-            Act::Do(what, arg) => if !(self.call_do(what) || self.camera_do(what, &arg) || self.share_do(what, &arg) || self.media_do(what, &arg) || self.stage_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
+            Act::Do(what, arg) => if !(self.call_do(what) || self.camera_do(what, &arg) || self.share_do(what, &arg) || self.media_do(what, &arg) || self.stage_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.old_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
             Act::Focus(b) => { self.focus(Some(b)); let m = self.mouse; self.field(b).click(m, false); self.held = Some(b); }
             // Twice quickly fills the screen, or stops; once and moving drags. (Not
             // until it moves: the system takes the mouse from then on, and

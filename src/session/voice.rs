@@ -80,7 +80,7 @@ impl Core {
         let (board, stage, crypt) = (c.board.clone(), c.stage, c.call.crypt.clone());
         let (code, with) = crypt.lock().unwrap().state(&Known(self));
         let Some(l) = &self.live else { return };
-        let server = account::servers().into_iter().find(|s| s.domain == l.domain).map(|s| s.name).unwrap_or(l.domain.clone());
+        let server = account::servers(self.slug()).into_iter().find(|s| s.domain == l.domain).map(|s| s.name).unwrap_or(l.domain.clone());
         let n = Some(Now { channel: l.names.get(&board).map(|n| n.0.clone()).unwrap_or_default(), domain: l.domain.clone(), server, board, stage, code, with });
         if self.voice.shown != n { self.voice.shown = n.clone(); self.ui(Ev::Call(n)); }
     }

@@ -30,6 +30,7 @@ impl App {
         let (x, cx) = (a.x + ((a.w - w) / 2.0).floor(), a.mid().0);
         self.heading(cx, a.y + 40.0);
         let mut y = a.y + 134.0;
+        if !self.x.old.is_empty() { y += self.old_box(x, y, w, a.bottom() - y - 250.0) + 12.0; }
         for (i, s) in self.servers.clone().iter().enumerate() {
             let c = r(x, y, w, 87.0);
             if c.bottom() > a.bottom() - 110.0 && i > 0 { self.g.centre(&format!("…and {} more", self.servers.len() - i), r(x, y, w, 24.0), st(13.0, 400), muted()); y += 30.0; break; }
@@ -68,6 +69,46 @@ impl App {
         self.tool("settings", r(lo.right() + 8.0, lo.y, 28.0, 26.0), 17.0, muted(), Act::Settings("profile"), "Settings");
         // Still in a call on one of them.
         if self.call.is_some() { let b = r(a.x + 16.0, a.bottom() - 68.0, 300.0, 52.0); self.g.round(b, 10.0, bg2()); self.g.border(b, 10.0, 1.0, line()); self.call_bar(b); }
+    }
+
+    /// Servers from before each account had its own list: which are this one's?
+    fn old_box(&mut self, x: f64, y: f64, w: f64, room: f64) -> f64 {
+        let l = self.g.layout("Servers from before this update. Each account now keeps its own server list. Tick the ones that are this account’s to add them back.", st(14.08, 400).wrap(w - 28.0, 19.5), &[(0..32, Mark::Bold)]);
+        let old = self.old_shown(room - l.h - 80.0);
+        let more = self.x.old.len() - old.len();
+        let h = 12.0 + l.h + 10.0 + old.len() as f64 * 29.0 + if more > 0 { 20.0 } else { 0.0 } + 10.0 + 28.0 + 12.0;
+        let b = r(x, y, w, h);
+        self.g.round(b, 10.0, bg2());
+        self.g.border(b, 10.0, 1.0, accent());
+        self.g.draw(&l, x + 14.0, y + 12.0, ink());
+        let mut at = y + 22.0 + l.h;
+        for s in &old {
+            let who = if s.user.is_empty() { s.domain.clone() } else { format!("{} · @{}", s.domain, s.user) };
+            let n = self.g.layout(&who, st(12.0, 400).max(w * 0.55), &[]);
+            self.g.draw(&n, x + w - 16.0 - n.w, at + 10.0 - n.h / 2.0, muted());
+            let (on, act) = (!self.x.old_off.contains(&s.domain), Act::Do("old-tick", s.domain.clone()));
+            self.tick(x + 16.0, at, 26.0, "", on, false, act.clone());
+            self.g.text(&s.name, x + 42.0, at, st(14.08, 400).max(w - n.w - 76.0), ink());
+            self.hit(r(x + 10.0, at - 4.0, w - 20.0, 28.0), act, Cursor::Hand, "");
+            at += 29.0;
+        }
+        if more > 0 { self.g.text(&format!("…and {more} more after these"), x + 42.0, at, st(12.5, 400), muted()); at += 20.0; }
+        let (add, none) = (r(x + w - 14.0 - 148.0, at + 6.0, 148.0, 28.0), r(x + w - 14.0 - 148.0 - 8.0 - 112.0, at + 6.0, 112.0, 28.0));
+        self.button("None are mine", none, 12.48, bg3(), ink(), Act::Do("old-none", String::new()));
+        let any = old.iter().any(|s| !self.x.old_off.contains(&s.domain));
+        self.button("Add to this account", add, 12.48, if any { accent() } else { accent_dim() }, WHITE, Act::Do("old-add", old.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join("\n")));
+        h
+    }
+    /// As many as there's room for: the rest are asked about after these.
+    fn old_shown(&self, room: f64) -> Vec<crate::account::Server> { let n = ((room / 29.0) as usize).max(2); self.x.old.iter().take(n).cloned().collect() }
+    pub fn old_do(&mut self, what: &str, arg: &str) -> bool {
+        match what {
+            "old-tick" => if !self.x.old_off.remove(arg) { self.x.old_off.insert(arg.into()); },
+            "old-none" => self.send(Cmd::OldServers(None)),
+            "old-add" => { let v: Vec<String> = arg.lines().filter(|d| !self.x.old_off.contains(*d)).map(String::from).collect(); if !v.is_empty() { self.send(Cmd::OldServers(Some(v))); } }
+            _ => return false,
+        }
+        true
     }
 
     /// A server's picture (as it was when you were last there), or its initial.

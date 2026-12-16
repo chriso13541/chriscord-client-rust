@@ -16,6 +16,8 @@ pub struct Extra {
     /// Pictures that aren't someone's or a file's: plugins', servers', linked.
     pub icons: HashMap<String, Pic>,
     pub res: results::Results,
+    /// Servers from when every account here shared a list, and the ones that aren't this one's.
+    pub old: Vec<crate::account::Server>, pub old_off: std::collections::HashSet<String>,
     /// The status being written: its emoji, when it ends.
     pub custom: (String, &'static str),
     pub loads: Vec<popups::Loading>, pub loads_at: f64, pub seen_loads: bool,

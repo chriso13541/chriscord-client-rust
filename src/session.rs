@@ -51,6 +51,8 @@ pub enum Cmd {
     Connect { domain: String, key: String },
     Disconnect,
     RemoveServer(String),
+    /// Of the servers every account here shared: these are this one's (None: none are).
+    OldServers(Option<Vec<String>>),
     Open(String),
     Older { board: String, before: String },
     /// Files are descriptions from Ev::Uploaded. Answered with Sent or
@@ -139,7 +141,8 @@ pub enum Ev {
     Unlocked(String),
     Failed(String),
     LoggedOut,
-    Servers(Vec<Server>),
+    /// This account's, and those it's offered from the old list.
+    Servers(Vec<Server>, Vec<Server>),
     Connecting(String),
     ConnectFailed(String),
     Connected { domain: String, name: String, me: String },
@@ -456,7 +459,7 @@ impl Core {
         let (domain, me, off, missed) = (l.domain.clone(), l.me.clone(), l.ws.is_none(), std::mem::take(&mut l.missed));
         let info = l.http.get("/api/info").unwrap_or_default();
         l.plugins_at = Some(Instant::now() + Duration::from_millis(200));
-        let name = account::servers().into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(domain.clone());
+        let name = account::servers(self.slug()).into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(domain.clone());
         self.ui(Ev::Connected { domain, name, me });
         self.secure();
         self.ui(Ev::Info(info));
@@ -514,7 +517,7 @@ impl Core {
                 match &r {
                     Ok(t) => {
                         if t.name { if let Some(id) = &mut self.id { id.username = account::meta(&id.id[..16]).s("username"); } }
-                        if t.servers { self.ui(Ev::Servers(account::servers())); }
+                        if t.servers { self.show_servers(); }
                         if t.pfp || t.profile { self.announce(); }
                         self.sync_at = self.sync_at.or(Some(Instant::now() + Duration::from_secs(300))); // what other computers change
                     }
@@ -542,8 +545,13 @@ impl Core {
                 let r = match &inv { Some(i) => { tls::expect(&i.base, &i.cert); self.connect(&i.base, "", &i.code) } None => self.connect(&domain, &key, "") };
                 match r { Err(e) => self.ui(Ev::ConnectFailed(e.msg)), Ok(()) => if let Some(i) = inv.filter(|i| !i.secret.is_empty()) { self.join_list(i.secret) } }
             }
-            Cmd::Disconnect => { if self.in_call() && self.away.is_none() { self.away = self.live.take(); } self.live = None; self.ui(Ev::Left); self.ui(Ev::Servers(account::servers())); }
-            Cmd::RemoveServer(d) => { account::remove_server(&d); self.ui(Ev::Servers(account::servers())); self.cmd(Cmd::Sync); }
+            Cmd::Disconnect => { if self.in_call() && self.away.is_none() { self.away = self.live.take(); } self.live = None; self.ui(Ev::Left); self.show_servers(); }
+            Cmd::OldServers(which) => {
+                match which { Some(v) => account::take_old_servers(self.slug(), &v), None => account::no_old_servers(self.slug()) }
+                self.show_servers();
+                self.cmd(Cmd::Sync);
+            }
+            Cmd::RemoveServer(d) => { account::remove_server(self.slug(), &d); self.show_servers(); self.cmd(Cmd::Sync); }
             Cmd::Game(g) => {
                 self.game = (g, util::rfc3339(util::now()));
                 let sealed = self.live.as_ref().is_some_and(|l| l.sealed_presence);
@@ -553,8 +561,8 @@ impl Core {
             Cmd::Say(j) => { if let Err(e) = self.send(j) { self.ui(Ev::Toast(capital(&e))); } }
             Cmd::Renamed(n) => if let Some(id) = &mut self.id { id.username = n; },
             Cmd::EditServer { old, domain, key, name } => {
-                let got = account::edit_server(&old, &domain, &key, &name).map(|_| Json::Null);
-                self.ui(Ev::Servers(account::servers()));
+                let got = account::edit_server(self.slug(), &old, &domain, &key, &name).map(|_| Json::Null);
+                self.show_servers();
                 self.ui(Ev::Answer { what: "edit-server", note: old, got });
                 self.cmd(Cmd::Sync);
             }
@@ -629,12 +637,16 @@ impl Core {
         }
     }
 
+    /// The account that's signed in ("": none).
+    fn slug(&self) -> &str { self.id.as_ref().map_or("", |i| &i.id[..16]) }
+    fn show_servers(&self) { let s = self.slug(); self.ui(Ev::Servers(account::servers(s), account::old_servers(s))); }
+
     fn signed_in(&mut self, r: Res<Identity>, keep: bool) {
         match r {
             Ok(id) => {
                 if !keep { remember::forget(&id.id[..16]); } else if !remember::has(&id.id[..16]) { if let Err(e) = remember::save(&id) { self.ui(Ev::Toast(capital(&e))); } }
                 if !cloud::state(&id.id[..16]).is_null() { self.sync_at = Some(Instant::now()); }
-                self.ui(Ev::Slug(id.id.clone())); self.ui(Ev::Unlocked(id.username.clone())); self.ui(Ev::Servers(account::servers())); self.id = Some(id); }
+                self.ui(Ev::Slug(id.id.clone())); self.ui(Ev::Unlocked(id.username.clone())); self.id = Some(id); self.show_servers(); }
             Err(e) => self.ui(Ev::Failed(capital(&e))),
         }
     }
@@ -704,7 +716,7 @@ impl Core {
         let base = self.secure_base(domain)?;
         let _pin2 = tls::allow_pinning(&net::host_port(&base));
         let mut domain = domain.trim().trim_end_matches('/').to_string();
-        if !base.eq_ignore_ascii_case(&net::normalise(&domain)) { account::rename_server(&domain, &base); domain = base.clone(); }
+        if !base.eq_ignore_ascii_case(&net::normalise(&domain)) { account::rename_server(self.slug(), &domain, &base); domain = base.clone(); }
 
         let mut http = Http::new(&base, "");
         let mut username = id.username.clone();
@@ -740,7 +752,7 @@ impl Core {
 
         self.pins.note_server(&domain, info.b("pq_sigs"));
         let pq = self.pins.server_pq;
-        account::note_server(&domain, key, &name, &me);
+        account::note_server(self.slug(), &domain, key, &name, &me);
         let scope = format!("{domain}|{}", id.id);
         let t = Instant::now();
         // Back on the same server: what's already open stays.
@@ -753,13 +765,13 @@ impl Core {
             Some(l) => (l.boards, l.cur, l.known, l.files, l.list),
             None => (HashMap::new(), String::new(), HashMap::new(), HashMap::new(), List { state: ListState::Loading, problem: "checking the member list".into(), r: None, entries: vec![], last: 0, pin: list_pins().get(&scope).clone(), forks: HashSet::new(), fetch_bad: false, proposals: vec![] }),
         };
-        let title = account::servers().into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(name);
+        let title = account::servers(self.slug()).into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(name);
         self.live = Some(Live {
             no, domain: domain.clone(), me: me.clone(), fetch: fetcher(&base, &token), upload: uploader(&base, &token, info.i("max_upload_mb").clamp(0, 1 << 30) as u64 * 1024 * 1024), http, ws: Some(sock), sealed_presence, boards, locked: HashMap::new(), tried: HashMap::new(),
             cur, known, files, published: false, list, suspects: vec![], users: Json::Null, devices: HashMap::new(), first_seen: HashMap::new(),
             share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None, lanes, plugins_at: Some(t + Duration::from_millis(400)), search: None, web: base.clone(), calls, names, owner: info.s("owner"), view: Default::default(), view_at: None, tidied: HashSet::new(), want_strict: info.b("require_join_v2"), pq, missed,
         });
-        self.ui(Ev::Servers(account::servers()));
+        self.show_servers();
         self.ui(Ev::Connected { domain, name: title, me });
         self.secure();
         self.ui(Ev::Info(info));
@@ -813,7 +825,7 @@ impl Core {
     fn reconnect(&mut self) {
         let Some(l) = &self.live else { return };
         let (domain, retry) = (l.domain.clone(), l.retry + 1);
-        let key = account::servers().into_iter().find(|s| s.domain == domain).map(|s| s.key).unwrap_or_default();
+        let key = account::servers(self.slug()).into_iter().find(|s| s.domain == domain).map(|s| s.key).unwrap_or_default();
         if let Err(e) = self.connect(&domain, &key, "") {
             log!("reconnecting: {e}");
             if e.kind == Kind::CertBad || matches!(e.status(), 401 | 403) { self.live = None; self.ui(Ev::ConnectFailed(e.msg)); return; }

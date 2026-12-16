@@ -283,6 +283,14 @@ fn adopt(id: &Identity, acc: &Json, pass: &str, rekey: bool) -> Res<()> {
     crate::account::set_active(slug)
 }
 
+/// Its list's been started afresh, perhaps with fewer in it for now. What was
+/// synced last time would make those look removed, here and then everywhere.
+pub fn forget_servers(slug: &str) {
+    let mut st = state(slug);
+    if st.get("base").get("servers").is_null() { return; }
+    st.at("base").remove("servers");
+    if let Err(e) = save_state(slug, &st) { crate::log!("cloud: {e}"); }
+}
 fn save_state(slug: &str, st: &Json) -> Res<()> { util::write_atomic(&prefs::account_dir(slug).join("cloud.json"), st.pretty().as_bytes()) }
 
 /// Makes an account online; gives its recovery key, to be shown once.
@@ -445,12 +453,12 @@ impl Vault {
         let settings = std::fs::read_to_string(&p).ok().filter(|s| Json::parse(s).is_some()).unwrap_or_default();
         let at = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         let read = |n: &str| std::fs::read(dir.join(n)).unwrap_or_default();
-        Vault { seed: hex(&id.seed), profile, settings_at: if settings.is_empty() { 0 } else { at }, settings, servers: crate::account::servers_json(), pfp: read("pfp.png"), banner: read("banner.png") }
+        Vault { seed: hex(&id.seed), profile, settings_at: if settings.is_empty() { 0 } else { at }, settings, servers: crate::account::servers_json(slug), pfp: read("pfp.png"), banner: read("banner.png") }
     }
 }
 
 /// Addresses compared without http(s):// or a trailing slash.
-fn server_key(d: &str) -> String { let d = d.trim().trim_end_matches('/').to_lowercase(); d.strip_prefix("https://").or(d.strip_prefix("http://")).unwrap_or(&d).into() }
+pub fn server_key(d: &str) -> String { let d = d.trim().trim_end_matches('/').to_lowercase(); d.strip_prefix("https://").or(d.strip_prefix("http://")).unwrap_or(&d).into() }
 /// A saved server as the Go client hashes it: its fields, in its order.
 fn server_hash(s: &Json) -> String {
     let mut j = jobj! { "domain": s.s("domain"), "server_key": s.s("server_key"), "display_name": s.s("display_name"), "last_username": s.s("last_username") };
@@ -520,6 +528,7 @@ pub fn sync(id: &Identity) -> Res<Took> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock();
     let slug = &id.id[..16];
+    crate::account::servers_json(slug); // (its own list from here on: that may change what's below)
     let mut st = state(slug);
     if st.is_null() { return Ok(Took::default()); }
     let mut c = Cloud::open(id)?;
@@ -570,7 +579,7 @@ fn keep(slug: &str, m: &Vault, t: Took) -> Res<()> {
         // With the vault's time, so it isn't taken for a newer change of this computer's.
         if m.settings_at > 0 { if let Ok(f) = std::fs::File::options().write(true).open(&p) { let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(m.settings_at as u64)); } }
     }
-    if t.servers { crate::account::save_servers(m.servers.clone()); }
+    if t.servers { crate::account::save_servers(slug, m.servers.clone()); }
     Ok(())
 }
 
