@@ -8,7 +8,7 @@ use crate::jobj;
 /// What your roles on a server let you do.
 pub mod perm {
     pub const SEND: i64 = 1; pub const REACT: i64 = 4; pub const MANAGE: i64 = 8; pub const KICK: i64 = 32; pub const BAN: i64 = 64; pub const PIN: i64 = 128; pub const ADMIN: i64 = 256; pub const EMOJI: i64 = 512;
-    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const CHANNELS: i64 = 1 << 22; pub const CONNECT: i64 = 1 << 4; pub const VIDEO: i64 = 1 << 18; pub const INVITE: i64 = 1 << 13;
+    pub const NICK: i64 = 1 << 14; pub const MANAGE_NICKS: i64 = 1 << 15; pub const MUTE: i64 = 1 << 19; pub const DEAFEN: i64 = 1 << 20; pub const MOVE: i64 = 1 << 21; pub const SERVER: i64 = 1 << 26; pub const CHANNELS: i64 = 1 << 22; pub const CONNECT: i64 = 1 << 4; pub const VIDEO: i64 = 1 << 18; pub const INVITE: i64 = 1 << 13;
     pub const ALL: i64 = (1 << 27) - 1;
     /// Before the server has said.
     pub const USUAL: i64 = 1 | 2 | 4 | 16 | 128 | 1 << 11 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 16 | 1 << 17 | 1 << 18 | 1 << 23;
@@ -44,13 +44,16 @@ pub struct Ask {
     pub what: &'static str, pub arg: Json, pub title: String, pub text: String,
     /// The box, its label, its hint.
     pub boxes: Vec<(Box_, &'static str, String)>,
-    pub voice: Option<bool>, pub private: Option<bool>, pub roles: Vec<(String, String, bool)>,
+    pub voice: Option<bool>, pub private: Option<bool>, pub roles: Vec<(String, String, bool)>, /** Your own roles, to start a private one with. */ pub mine: Vec<String>,
     pub go: &'static str, pub danger: bool, pub busy: bool,
 }
 const A: [Box_; 3] = [Box_::S("ask1"), Box_::S("ask2"), Box_::S("ask3")];
 
 const TEXTY: &[&str] = &["txt", "md", "log", "json", "toml", "yaml", "yml", "ini", "cfg", "conf", "csv", "xml", "html", "css", "js", "ts", "rs", "go", "py", "c", "h", "cpp", "hpp", "java", "kt", "sh", "bat", "ps1", "lua", "sql", "diff", "patch", "svg", "srt"];
 fn texty(a: &Att) -> bool { a.size < 1 << 20 && (a.mime.starts_with("text/") || a.name.rsplit_once('.').is_some_and(|x| TEXTY.contains(&x.1.to_lowercase().as_str()))) }
+
+/// How many columns a list of roles takes, and how many rows.
+fn role_rows(n: usize) -> (usize, usize) { let c = match n { 0..=8 => 1, 9..=24 => 2, _ => 3 }; (c, n.div_ceil(c).max(1)) }
 
 impl App {
     pub fn can(&self, p: i64) -> bool { self.roles.mine & p == p }
@@ -355,7 +358,9 @@ impl App {
             }
             _ => (Ask { what: "drop-board", arg: id.into(), title: format!("Delete {}{}?", if voice { "" } else { "#" }, name(ch)), text: "This deletes the channel and every message in it. It can’t be undone.".into(), go: "Delete", danger: true, ..Default::default() }, String::new()),
         };
-        self.ask(q, &[&with]);
+        // (Administrators see everything as it is.)
+        let mine = if d.b("sees_all") { vec![] } else { d.get("my_role_ids").arr().iter().map(|r| r.str().to_string()).collect() };
+        self.ask(Ask { mine, ..q }, &[&with]);
     }
 
     pub fn ask_go(&mut self) {
@@ -381,6 +386,7 @@ impl App {
             "join-invite" => { self.act(Act::CloseDialog); self.joining = session::invite(&arg).map(|i| i.base).unwrap_or_default(); self.send(Cmd::Connect { domain: arg, key: String::new() }); }
             "kick" | "ban" => self.api("ask", format!("{arg} was {}.", if what == "ban" { "banned" } else { "kicked" }), "POST", format!("/api/members/{seg}/kick"), Some(jobj! { "ban": what == "ban", "reason": a })),
             "leave-server" => self.send(Cmd::LeaveServer),
+            "manage-drop" => self.manage_dropped(),
             "edit-server" => self.send(Cmd::EditServer { old: arg, domain: b, key: c, name: a }),
             "emoji-rename" => self.api("ask", "", "PATCH", format!("/api/emojis/{seg}"), Some(jobj! { "name": a, "hidden": false })),
             "emoji-drop" => self.api("ask", "", "DELETE", format!("/api/emojis/{seg}"), None),
@@ -398,7 +404,7 @@ impl App {
         let w = 420f64.min(a.w * 0.95);
         let l = (!q.text.is_empty()).then(|| self.g.layout(&q.text, st(14.4, 400).wrap(w - 60.0, 21.6), &[]));
         let err = if self.error.is_empty() { 0.0 } else { self.g.layout(&self.error, st(13.6, 400).wrap(w - 86.0, 18.0), &[]).h + 30.0 };
-        let shown = if q.private == Some(true) { q.roles.len().min(8) as f64 * 24.0 + 24.0 } else { 0.0 };
+        let shown = if q.private == Some(true) { role_rows(q.roles.len()).1 as f64 * 24.0 + 24.0 } else { 0.0 };
         let h = 28.0 + 24.0 + 16.0 + l.as_ref().map_or(0.0, |l| l.h + 16.0) + err + q.boxes.len() as f64 * 70.0 + if q.voice.is_some() { 34.0 } else { 0.0 } + if q.private.is_some() { 34.0 + shown } else { 0.0 } + 20.0 + 30.0 + 28.0;
         let b = r((a.mid().0 - w / 2.0).floor(), (a.mid().1 - h / 2.0).max(a.y + 8.0).floor(), w, h);
         self.g.round(b, 12.0, bg1());
@@ -416,8 +422,16 @@ impl App {
             self.tick(x, y, w, "Private: only some roles see it", p, false, say("ask-private", ""));
             y += 34.0;
             if p {
-                if q.roles.is_empty() { self.g.text("This server has no roles yet, so only the owner and administrators will.", x + 26.0, y, st(12.8, 400).max(w - 26.0), muted()); }
-                for (i, (_, n, on)) in q.roles.iter().take(8).enumerate() { self.tick(x + 26.0, y + 24.0 * i as f64, w - 26.0, n, *on, false, say("ask-role", i.to_string())); }
+                if q.roles.is_empty() { self.g.text("No roles yet: only the owner and administrators.", x + 26.0, y, st(12.8, 400).max(w - 26.0), muted()); }
+                let (cols, rows) = role_rows(q.roles.len());
+                let cw = (w - 26.0) / cols as f64;
+                for (i, (_, n, on)) in q.roles.iter().enumerate() {
+                    // (Cut short rather than onto another line.)
+                    let mut n = n.clone();
+                    let t = st(14.08, 400);
+                    if self.g.layout(&n, t, &[]).w > cw - 32.0 { while !n.is_empty() && self.g.layout(&format!("{n}…"), t, &[]).w > cw - 32.0 { n.pop(); } n.push('…'); }
+                    self.tick(x + 26.0 + cw * (i / rows) as f64, y + 24.0 * (i % rows) as f64, cw, &n, *on, false, say("ask-role", i.to_string()));
+                }
             }
         }
         let gw = self.g.layout(q.go, st(13.6, 600), &[]).w + 32.0;

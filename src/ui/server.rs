@@ -107,7 +107,8 @@ impl App {
             self.g.textc(&format!("Owned by {who}"), bx + 18.0, cy + 8.0, st(12.8, 400).max(w - 18.0), muted());
             cy += 30.0;
         }
-        for (t, ic, what) in [("Invite people", "person_add", "list-invite"), ("Member list", "verified_user", "list-open"), ("Who’s left", "person_remove", "gone")] {
+        for (t, ic, what) in [("Server Settings", "settings", "manage-open"), ("Invite people", "person_add", "list-invite"), ("Member list", "verified_user", "list-open"), ("Who’s left", "person_remove", "gone")] {
+            if what == "manage-open" && !self.can_manage() { continue; }
             if what == "list-invite" && !self.can(super::menu::perm::INVITE) { continue; }
             let b = r(bx, cy, w, 34.0);
             let todo = what == "list-open" && (self.x.list.page.yours > 0 || self.x.list.page.state == "none" || !self.warning.is_empty());
@@ -123,15 +124,16 @@ impl App {
         label(self, "SERVER VERSION", &mut cy);
         let b = info.get("build");
         let (commit, ours) = (b.s("commit"), b.s("name") == "chriscord-server");
-        let (title, sub) = if !ours { ("Version unknown".to_string(), "This server doesn’t say which version it runs.".to_string()) }
-            else {
-                let day = util::parse_time(b.get("commit_date").str()).map(util::short_date);
-                let parts: Vec<String> = [Some(commit.get(..7).unwrap_or("")).filter(|c| !c.is_empty()).map(|c| format!("commit {c}")), day, b.b("modified").then(|| "with changes of its own".into())].into_iter().flatten().collect();
-                (format!("chriscord-server {}", b.s("version")), parts.join(" · "))
-            };
-        self.g.icon("info", bx, cy + 1.0, 18.0, muted());
+        let (ic, c, title, more) = self.version_said();
+        self.g.icon(ic, bx, cy + 1.0, 18.0, c);
         self.g.text(&title, bx + 26.0, cy, st(13.44, 700).max(w - 26.0), strong());
         cy += 19.0;
+        let l = self.g.layout(&more, st(12.3, 400).wrap(w - 26.0, 17.0), &[]);
+        self.g.draw(&l, bx + 26.0, cy, muted());
+        cy += l.h + 3.0;
+        let day = util::parse_time(b.get("commit_date").str()).map(util::short_date);
+        let first = Some(commit.get(..7).unwrap_or("")).filter(|c| ours && !c.is_empty()).map(|c| format!("commit {c}"));
+        let sub = first.map(|f| [Some(f), day].into_iter().flatten().collect::<Vec<_>>().join(" · ")).unwrap_or_default();
         if !sub.is_empty() {
             let at = commit.get(..7).filter(|_| ours && commit.bytes().all(|c| c.is_ascii_hexdigit())).map(|c| 0..7 + c.len());
             let l = self.g.layout(&sub, st(12.3, 400).wrap(w - 26.0, 17.0), &at.iter().map(|a| (a.clone(), Mark::Color(accent()))).collect::<Vec<_>>());
@@ -139,7 +141,7 @@ impl App {
             let h = l.h;
             if let (true, Some(at)) = (on, at) {
                 let repo = b.s("repository");
-                let repo = if repo.starts_with("https://github.com/") { repo } else { REPO.into() };
+                let repo = if repo.starts_with("https://github.com/") && title.starts_with("Not an") { repo } else { REPO.into() };
                 self.spots(String::new(), r(bx + 26.0, cy, l.w, l.h), l, &sub, vec![(at, Act::Link(format!("{repo}/commit/{commit}")))]);
             }
             cy += h;

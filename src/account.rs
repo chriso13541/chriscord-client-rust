@@ -273,6 +273,14 @@ pub fn edit_server(slug: &str, old: &str, domain: &str, key: &str, name: &str) -
     save_servers(slug, v);
     Ok(())
 }
+/// What a server calls itself now. True if that's new.
+pub fn call_server(slug: &str, domain: &str, name: &str) -> bool {
+    let mut v = servers_json(slug);
+    let Some(j) = v.iter_mut().find(|j| j.get("domain").str() == domain && j.get("display_name").str() != name) else { return false };
+    j.set("display_name", name);
+    save_servers(slug, v);
+    true
+}
 /// Puts the servers in this order; any it leaves out stay, after them.
 pub fn order_servers(slug: &str, order: &[String]) {
     let mut v = servers_json(slug);

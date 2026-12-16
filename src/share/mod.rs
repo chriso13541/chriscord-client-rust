@@ -98,11 +98,13 @@ impl Pace {
         on()
     }
 }
-/// Passes pictures made here on to the smaller version as well.
+/// Passes pictures made here on to the smaller version as well, and to your preview.
 #[derive(Default)]
-pub struct Tee { users: AtomicUsize, last: Mutex<(u64, Vec<u8>)> }
+pub struct Tee { users: AtomicUsize, last: Mutex<(u64, Vec<u8>)>, /** Your own preview. */ look: std::sync::OnceLock<Arc<crate::call::video::Fresh>> }
 impl Tee {
-    fn offer(&self, f: &[u8]) { if self.users.load(Relaxed) == 0 { return; } let mut l = self.last.lock().unwrap(); l.0 += 1; l.1.clear(); l.1.extend_from_slice(f); }
+    fn offer(&self, f: &[u8], w: usize, h: usize) { if let Some(l) = self.look.get() { l.give(f, w, h); } if self.users.load(Relaxed) == 0 { return; } let mut l = self.last.lock().unwrap(); l.0 += 1; l.1.clear(); l.1.extend_from_slice(f); }
+    /// Nothing's changed since the last.
+    fn still(&self, f: &[u8], w: usize, h: usize) { if let Some(l) = self.look.get() { l.still(f, w, h); } }
     fn feed(self: Arc<Tee>, size: usize, fps: u32) -> Feed {
         Box::new(move |out, on| {
             self.users.fetch_add(1, Relaxed);
@@ -235,10 +237,11 @@ struct Inner {
 /// One that's going; over when dropped.
 pub struct Share(Arc<Inner>, Option<std::thread::JoinHandle<()>>);
 impl Share {
-    pub fn start(w: Want, own: Own, send: Send_, tell: Tell) -> Share {
+    pub fn start(w: Want, own: Own, wake: Arc<dyn Fn() + Send + Sync>, send: Send_, tell: Tell) -> Share {
         log!("screen: sharing {} at {}, {} a second", w.id, if w.height == 0 { "full size".into() } else { format!("{}p", w.height) }, w.fps);
         let sound = AtomicBool::new(w.sound);
         let i = Arc::new(Inner { w, stop: Default::default(), kid: Default::default(), low_kid: Default::default(), now: Default::default(), low: Default::default(), sound, since: Default::default(), tee: Default::default(), send, tell });
+        let _ = i.tee.look.set(Arc::new(own.fresh(wake)));
         let [_, sound] = [("share-low", low as fn(Arc<Inner>)), ("share-sound", sound_and_window)].map(|(name, f)| { let i = i.clone(); std::thread::Builder::new().name(name.into()).spawn(move || f(i)).ok() });
         let j = i.clone();
         let _ = std::thread::Builder::new().name("share".into()).spawn(move || main(j, own));

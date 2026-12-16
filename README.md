@@ -80,6 +80,7 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
     src/share/       sharing your screen: linux.rs, portal.rs (Wayland), windows.rs, echo.rs (leaving
                      the call out of its sound); capture/ has the C they use
     src/lanes.rs     encrypted connections to plugins
+    src/official.rs  whether a server runs an official version (assets/server-commits.txt)
     src/pdf.rs       PDFs, drawn by a second copy of this program; outbox.rs: messages waiting on files
     src/search.rs    reading a search, and matching messages to it; preview.rs: link previews
     src/bots.rs      making bots; games.rs: "Playing …"
@@ -102,6 +103,7 @@ page (audio devices, keybinds, per-person volume, auto-join) are in `chriscord_r
     cargo test --release
     python3 tools/check_crypto.py                        # against OpenSSL's, both ways
     python3 tools/test_engine.py                         # the engine against the dev server
+    tools/server-commits.sh                              # the official server versions, before a release
     tools/gocheck/run.sh ../chriscord-client-go          # against the Go client's own code
     tools/gocheck/cloud/run.sh ../chriscord-client-go    # online accounts, made and used by each
 

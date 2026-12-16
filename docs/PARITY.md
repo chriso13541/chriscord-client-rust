@@ -76,6 +76,11 @@
 - The signed member list: setting one up, approving, proposing and turning down changes, where the
   server and the list disagree, managers, how many approvals it takes, quantum-safe signatures only,
   trusting one that was started over, its history; invite links, signed into it
+- Server Settings, for whoever's roles allow it: its name, description, pictures and where joining is
+  announced; categories and channels, and who sees the private ones. Channels and categories are dragged
+  into order in the sidebar
+- Whether a server runs an official, current version, told from a list that comes with the app
+  (`tools/server-commits.sh` brings it up to date; run it before a release)
 - Right-click menus, and what they lead to: pinning, nicknames, kicking and banning, channels and
   categories, server mute, deafen and moving people, emoji, several files as one .zip, auto-join
 - Settings, all eleven pages. Themes, background pictures and servers' own themes; spell
@@ -84,8 +89,7 @@
 
 ## Not yet
 
-- In the server's card: server settings, managing bots, and checking its version against the official ones
-- Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
+- Managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one
 - Searching the Go client's copy of the history: this client asks the server each time
 - Online accounts: changes from other computers come every five minutes rather than at once, and
@@ -96,7 +100,7 @@ For those, use the Go client; it's the same account and the same folder.
 
 ## Order that makes sense
 
-1. Server settings, roles and emoji, so a server can be run from here entirely.
+1. Roles' colours, emoji and bots, so a server can be run from here entirely.
 2. The updater and the tray.
 
 ## Why it draws by itself, and not with GPUI
@@ -233,8 +237,11 @@ call's own sound back out of it (`echo.rs`). When the screen's taken away for a 
 screen, a new resolution) it starts again by itself, and a minimised window on X11, which can't be
 read, is waited for.
 
-Your own preview goes on while you're in another app, drawn 15 times a second there to leave a game the
-graphics card. Shown again after being hidden, it starts from the last keyframe kept, so at once. Nothing's
+Where the app has the pictures itself (Wayland, and Windows' GDI), your own preview shows those, at the size
+they're sent but without what the bitrate costs them, and nothing's decoded (`Fresh` in `call/video.rs`).
+Elsewhere only FFmpeg has them, so the preview is the stream as it's sent. It goes on while you're in
+another app, at up to 30 pictures a second there to leave a game the graphics card; hidden, it costs
+nothing. Shown again after being hidden, it starts from the last keyframe kept, so at once. Nothing's
 decoded while the window's minimised, where the system says so.
 
 On two cores without a graphics card, a 1080p60 screen takes about 8 % of one for the app and 90 % for

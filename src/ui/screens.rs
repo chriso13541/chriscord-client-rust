@@ -124,7 +124,7 @@ impl App {
     pub fn server_icon(&mut self, domain: &str, name: &str, a: Rect, q: f64, font: f64) {
         let file = icon_file(domain);
         if self.picture(&format!("server:{}", crate::net::host_port(domain)), a, q, |_| Some(std::fs::read(&file).ok().and_then(|d| Image::still(&d, 192.0)).map_or(Pic::Failed, Pic::Got))) { return; }
-        self.g.round(a, q, avatar_colour(name));
+        self.g.round(a, q, avatar_colour(domain));
         let f: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
         self.g.centre(&f, a, st(font, 700), WHITE);
     }
@@ -151,7 +151,12 @@ impl App {
         self.g.rect(a, 0x00000000 | if matches!(d, Dialog::Picture(_)) { 0xe0 } else { 0x99 });
         self.hit(a, Act::CloseDialog, Cursor::Arrow, "");
         match d {
-            Dialog::Ask(q) => return self.paint_ask(q, a),
+            Dialog::Ask(q) => {
+                // In front of Server Settings, if it came from there.
+                if self.x.manage.open { self.cold = true; self.paint_manage(a); self.cold = false; self.hits.clear(); self.links.clear(); self.g.rect(a, 0x00000099); self.hit(a, Act::CloseDialog, Cursor::Arrow, ""); }
+                return self.paint_ask(q, a);
+            }
+            Dialog::Manage => return self.paint_manage(a),
             Dialog::Programs => return self.paint_programs(a),
             Dialog::Share => return self.paint_share(a),
             Dialog::Gone => return self.paint_gone(a),

@@ -125,7 +125,7 @@ pub fn input(height: usize, fps: u32, tee: &Arc<Tee>, stop: &Arc<AtomicBool>) ->
         let mut pace = Pace::new(fps);
         let mut r = Ok(());
         while pace.next(on) {
-            match p.frame(&mut f, w, h) { 1 => tee.offer(&f), -1 => { r = Err("you stopped it from the desktop".into()); break; } _ => {} } // (nothing new: the last again)
+            match p.frame(&mut f, w, h) { 1 => tee.offer(&f, w, h), -1 => { r = Err("you stopped it from the desktop".into()); break; } _ => tee.still(&f, w, h) } // (nothing new: the last again)
             if out.write_all(&f).is_err() { break; }
         }
         drop(p);

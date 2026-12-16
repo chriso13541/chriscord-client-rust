@@ -91,9 +91,9 @@ impl Call {
         drop(was); // (stopped before another starts)
         self.share_no += 1;
         let Some(w) = w else { return };
-        let (net, crypt, on, wake, no) = (self.net.clone(), self.crypt.clone(), self.on.clone(), self.on.clone(), self.share_no);
+        let (net, crypt, on, wake, look, no) = (self.net.clone(), self.crypt.clone(), self.on.clone(), self.on.clone(), self.on.clone(), self.share_no);
         let send = move |line: usize, at: f64, f: &[u8]| { let Some(n) = net.lock().unwrap().clone() else { return }; let p = crypt.lock().unwrap().seal(if line == 2 { crypt::AUDIO } else { crypt::H264 }, f); n.send_share(line, at, p); };
-        *self.share.lock().unwrap() = Some(Share::start(w, video::Own::new(who, true, Arc::new(move || wake(Ev::Picture))), Arc::new(send), Arc::new(move |s| on(Ev::Share(no, s)))));
+        *self.share.lock().unwrap() = Some(Share::start(w, video::Own::new(who, true, Arc::new(move || wake(Ev::Picture))), Arc::new(move || look(Ev::Picture)), Arc::new(send), Arc::new(move |s| on(Ev::Share(no, s)))));
     }
     pub fn sharing(&self) -> bool { self.share.lock().unwrap().is_some() }
     pub fn shared(&self, f: impl FnOnce(&Share)) { if let Some(s) = &*self.share.lock().unwrap() { f(s); } }

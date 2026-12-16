@@ -49,7 +49,7 @@ impl App {
         let name = |d: &Dialog| match d {
             Dialog::Picture(k) => format!("Picture {k}"), Dialog::Profile(u, ..) => format!("Profile {u}"), Dialog::Plugin(p) => format!("Plugin {p}"),
             Dialog::Add => "Add".into(), Dialog::Forget(_) => "Forget".into(), Dialog::Delete(_) => "Delete".into(), Dialog::Downloads => "Downloads".into(), Dialog::Stickers => "Stickers".into(), Dialog::Custom => "Custom".into(), Dialog::Server => "Server".into(), Dialog::List => "List".into(), Dialog::Invite => "Invite".into(),
-            Dialog::Emoji(..) => "Emoji".into(), Dialog::Ask(_) => "Ask".into(), Dialog::Programs => "Programs".into(), Dialog::Gone => "Gone".into(), Dialog::Share => "Share".into(), Dialog::Text => "Text".into(), Dialog::Pdf => "Pdf".into(), Dialog::Token { .. } => "Token".into(),
+            Dialog::Emoji(..) => "Emoji".into(), Dialog::Ask(_) => "Ask".into(), Dialog::Programs => "Programs".into(), Dialog::Gone => "Gone".into(), Dialog::Share => "Share".into(), Dialog::Text => "Text".into(), Dialog::Pdf => "Pdf".into(), Dialog::Manage => "Manage".into(), Dialog::Token { .. } => "Token".into(),
         };
         let chat = self.screen == Screen::Chat && self.set.is_none();
         Scene {

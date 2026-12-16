@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console behind the window
 
-mod outbox; mod pdf; mod account; mod call; mod crypto; mod e2ee; mod bots;
+mod official; mod outbox; mod pdf; mod account; mod call; mod crypto; mod e2ee; mod bots;
 mod cloud;
 mod files;
 mod games;
@@ -193,6 +193,8 @@ fn cli() {
             // join <board>, mute <muted> <deafened> (1/0), devices <mic> <speakers>,
             // audio {"audio": …, "people": …} as the settings have them
             "join" => Cmd::Join(n()),
+            // putpic <icon|banner> <file>
+            "putpic" => { let (k, f) = (n(), n()); let icon = k == "icon"; match ui::cover(&std::fs::read(f).unwrap_or_default(), if icon { 256.0 } else { 990.0 }, if icon { 256.0 } else { 420.0 }) { Ok((body, mime)) => Cmd::Put { what: "manage-pic", note: k.clone(), path: format!("/api/manage/server/{k}"), mime, body }, Err(e) => { println!("{e}"); continue } } }
             "leave" => Cmd::Leave,
             "disconnect" => Cmd::Disconnect,
             // list <propose|approve|reject|withdraw|accept|start|invite> <json>

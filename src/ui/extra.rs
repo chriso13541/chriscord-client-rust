@@ -45,6 +45,7 @@ pub struct Extra {
     pub sent: everyday::Sent, /** What was pasted, and where. */ pub paste: Option<(String, usize)>,
     /// Servers as they were left; one being dragged, and where each is on its way to its place.
     pub views: HashMap<String, everyday::View>, pub carry: Option<everyday::Carry>, pub slots: HashMap<(bool, String), (f64, Instant)>,
+    pub manage: manage::Manage, /** A channel being dragged, where each is drawn, and how far down they're scrolled (and can be). */ pub drag: Option<manage::Drag>, pub chan_spots: Vec<manage::Spot>, pub side: (f64, f64),
     /// The panel whose edge is being dragged, from where, and how wide it was; how wide they are.
     pub sizing: Option<(&'static str, f64, f64)>, pub edge_at: Option<(&'static str, Instant)>, pub widths: (f64, f64),
     pub said_custom: Json,

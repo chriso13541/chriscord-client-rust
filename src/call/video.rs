@@ -36,6 +36,7 @@ pub struct Show {
     /** Not looked at closely: fewer pictures will do. */ easy: AtomicBool,
     /** Why there's nothing to see, if it won't come right by itself. */ pub bad: Mutex<String>,
     /** The size it's sent at, for saying so. */ pub size: Mutex<(usize, usize)>,
+    /** It has the pictures from before they were sent (Fresh): nothing's to be decoded. */ fresh: AtomicUsize,
     /** Turned round, as in a mirror: you, to yourself. */ mirror: AtomicBool,
     /** How it's going, for the readout on its tile; and how many pictures have been shown since it was last looked at. */ pub stats: Mutex<String>, shown: AtomicUsize,
 }
@@ -127,7 +128,7 @@ impl Own {
             let mut since = Vec::<Vec<u8>>::new();
             loop {
                 let got = match rx.recv_timeout(Duration::from_millis(100)) { Ok(v) => Some(v), Err(RecvTimeoutError::Timeout) => None, Err(_) => return };
-                let want = s.want.load(Relaxed) != 0;
+                let want = s.want.load(Relaxed) != 0 && s.fresh.load(Relaxed) == 0;
                 if !want || dec.as_ref().is_some_and(|d| d.dead.load(Relaxed)) { dec = None; }
                 if let Some((key, f)) = got {
                     if key {
@@ -150,7 +151,63 @@ impl Own {
         Own { to, show, wait: true }
     }
     pub fn give(&mut self, key: bool, f: Vec<u8>) { if self.wait && !key { return; } self.wait = self.to.try_send((key, f)).is_err(); }
+    /// For showing the pictures themselves, rather than what's made of them.
+    pub fn fresh(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Fresh { Fresh { show: self.show.clone(), wake, last: Default::default(), at: Mutex::new(None), on: AtomicBool::new(false), owed: AtomicBool::new(false) } }
     pub fn say(&self, s: String) { *self.show.stats.lock().unwrap() = s; }
+}
+
+/// size it's sent at, without what the bitrate costs it, and no decoding.
+/// size it's sent, but whatever the bitrate makes of it, and no decoding.
+pub struct Fresh { show: Arc<Show>, wake: Arc<dyn Fn() + Send + Sync>, /** The newest picture (NV12) and its size; how many there have been. */ last: Mutex<Newest>, at: Mutex<Option<Instant>>, on: AtomicBool, /** The newest one was passed over. */ owed: AtomicBool }
+#[derive(Default)]
+struct Newest { f: Vec<u8>, w: usize, h: usize, n: u64 }
+impl Fresh {
+    /// A picture. It's only copied here: what's made of it is another
+    /// thread's work, so capturing never waits for the window.
+    pub fn give(self: &Arc<Fresh>, f: &[u8], w: usize, h: usize) {
+        if !self.on.swap(true, Relaxed) {
+            let me = Arc::downgrade(self);
+            self.show.fresh.fetch_add(1, Relaxed);
+            let _ = std::thread::Builder::new().name("share-look".into()).spawn(move || look(me));
+        }
+        self.owed.store(true, Relaxed);
+        if self.show.want.load(Relaxed) == 0 { return; }
+        {
+            let mut at = self.at.lock().unwrap();
+            // (A little early, or every other one of 30 a second would be just too soon.)
+            if self.show.easy.load(Relaxed) && at.is_some_and(|t| t.elapsed() < EASY * 9 / 10) { return; }
+            *at = Some(Instant::now());
+        }
+        self.owed.store(false, Relaxed);
+        let mut l = self.last.lock().unwrap();
+        l.f.clear();
+        l.f.extend_from_slice(f);
+        (l.w, l.h, l.n) = (w, h, l.n + 1);
+    }
+}
+impl Fresh {
+    /// There's nothing new, and this is how it still looks: shown if it wasn't.
+    pub fn still(self: &Arc<Fresh>, f: &[u8], w: usize, h: usize) { if self.owed.load(Relaxed) && self.show.want.load(Relaxed) != 0 { self.give(f, w, h); } }
+}
+impl Drop for Fresh { fn drop(&mut self) { if self.on.load(Relaxed) { self.show.fresh.fetch_sub(1, Relaxed); } } }
+fn look(me: std::sync::Weak<Fresh>) {
+    let (mut done, mut made, mut f, mut tools) = (0, 0, vec![], Scaler::default());
+    let mut size = (0, 0);
+    while let Some(s) = me.upgrade() {
+        let want = s.show.want.load(Relaxed);
+        let new = { let mut l = s.last.lock().unwrap(); if l.n != done { std::mem::swap(&mut f, &mut l.f); (done, size) = (l.n, (l.w, l.h)); true } else { false } };
+        if want != 0 && (new || made != want) && f.len() == size.0 * size.1 * 3 / 2 && !f.is_empty() {
+            made = want;
+            let p = tools.nv12(&f, size.0, size.1, (want >> 32) as usize, (want & 0xffff_ffff) as usize);
+            *s.show.size.lock().unwrap() = size;
+            s.show.shown.fetch_add(1, Relaxed);
+            *s.show.pic.lock().unwrap() = Some(p);
+            (s.wake)();
+            continue;
+        }
+        drop(s);
+        std::thread::sleep(Duration::from_millis(if want == 0 { 50 } else { 3 }));
+    }
 }
 
 fn run(of: Of, rx: Receiver<Packet>, left: Arc<AtomicUsize>, crypt: Arc<Mutex<Crypt>>, ask: Arc<dyn Fn(&Of) + Send + Sync>, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -359,8 +416,8 @@ impl Drop for Decoder {
     fn drop(&mut self) { self.to = None; let _ = self.kid.kill(); let _ = self.kid.wait(); self.wait.0.lock().unwrap().gone = true; self.wait.1.notify_all(); }
 }
 
-/// Between pictures of one that's not looked at closely.
-const EASY: Duration = Duration::from_millis(66);
+/// Between pictures of one that's not looked at closely: 30 a second.
+const EASY: Duration = Duration::from_millis(33);
 
 /// Shows each picture when it's due: a screen's when its sound gets there,
 /// anything else at once.
@@ -396,16 +453,34 @@ fn present(l: Like, of: Of, show: Arc<Show>, wake: Arc<dyn Fn() + Send + Sync>, 
 
 /// Resizes each plane of a picture, then makes pixels of them.
 #[derive(Default)]
-struct Scaler { r: fast_image_resize::Resizer, p: [Vec<u8>; 3] }
+struct Scaler { r: fast_image_resize::Resizer, p: [Vec<u8>; 3], uv: (Vec<u8>, Vec<u8>) }
 impl Scaler {
     /// The biggest that fits in `mw`×`mh`.
     fn make(&mut self, b: &[u8], l: Like, mw: usize, mh: usize) -> Pic {
-        use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions};
         let k = (mw as f64 / l.w as f64).min(mh as f64 / l.h as f64);
         let (w, h) = (((l.w as f64 * k).round() as usize).clamp(1, mw.max(1)), ((l.h as f64 * k).round() as usize).clamp(1, mh.max(1)));
         let (cw, ch) = (l.w.div_ceil(2), l.h.div_ceil(2));
         let (y, c) = b.split_at(l.w * l.h);
         let (u, v) = c.split_at(cw * ch);
+        self.fit([y, u, v], l, w, h)
+    }
+    /// The same from one whose colours are in pairs, as they're captured.
+    fn nv12(&mut self, f: &[u8], sw: usize, sh: usize, mw: usize, mh: usize) -> Pic {
+        let k = (mw as f64 / sw as f64).min(mh as f64 / sh as f64);
+        let (w, h) = (((sw as f64 * k).round() as usize).clamp(1, mw.max(1)), ((sh as f64 * k).round() as usize).clamp(1, mh.max(1)));
+        let (y, c) = f.split_at(sw * sh);
+        let (mut u, mut v) = std::mem::take(&mut self.uv);
+        u.clear();
+        v.clear();
+        u.extend(c.chunks_exact(2).map(|p| p[0]));
+        v.extend(c.chunks_exact(2).map(|p| p[1]));
+        let p = self.fit([y, &u, &v], Like { w: sw, h: sh, vp8: false, full: false, hd: false }, w, h);
+        self.uv = (u, v);
+        p
+    }
+    fn fit(&mut self, [y, u, v]: [&[u8]; 3], l: Like, w: usize, h: usize) -> Pic {
+        use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions};
+        let (cw, ch) = (l.w.div_ceil(2), l.h.div_ceil(2));
         let o = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
         for (i, (src, (sw, sh), (dw, dh))) in [(y, (l.w, l.h), (w, h)), (u, (cw, ch), (w.div_ceil(2), h.div_ceil(2))), (v, (cw, ch), (w.div_ceil(2), h.div_ceil(2)))].into_iter().enumerate() {
             let p = &mut self.p[i];
@@ -470,6 +545,37 @@ mod tests {
         assert_eq!(Like::vp8(&[0x10, 0, 0, 0x9d, 1, 0x2a, 0x80, 2, 0xe0, 1]), Some(Like { w: 640, h: 480, vp8: true, full: false, hd: false }));
         assert!(Like::vp8(&[0; 5]).is_none());
         assert_eq!(nals(&[0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x65, 8, 8]).map(|n| n[0] & 31).collect::<Vec<_>>(), [7, 5]);
+    }
+    /// The picture itself comes out the same as one that's been through the decoder's form of it.
+    #[test]
+    fn fresh() {
+        let (w, h) = (64, 36);
+        let y: Vec<u8> = (0..w * h).map(|i| (16 + i % w * 3) as u8).collect();
+        let (u, v) = (vec![90u8; w * h / 4], vec![200u8; w * h / 4]);
+        let nv = [y.clone(), u.iter().zip(&v).flat_map(|(a, b)| [*a, *b]).collect()].concat();
+        let l = Like { w, h, vp8: false, full: false, hd: false };
+        for (mw, mh) in [(64, 36), (32, 40), (200, 100)] {
+            let (a, b) = (Scaler::default().nv12(&nv, w, h, mw, mh), Scaler::default().make(&[y.clone(), u.clone(), v.clone()].concat(), l, mw, mh));
+            assert!((a.w, a.h) == (b.w, b.h) && a.px == b.px && a.w <= mw && a.h <= mh);
+        }
+        let own = Own::new("fresh", true, Arc::new(|| {}));
+        let s = show(&("fresh".into(), true));
+        let f = Arc::new(own.fresh(Arc::new(|| {})));
+        s.room(32, 18);
+        f.give(&nv, w, h);
+        let t = Instant::now();
+        let p = loop { if let Some(p) = s.take() { break p; } assert!(t.elapsed() < Duration::from_secs(2)); std::thread::sleep(Duration::from_millis(2)); };
+        assert_eq!((p.w, p.h, s.fresh.load(Relaxed)), (32, 18, 1));
+        // Hidden, then shown again on a screen that hasn't changed.
+        s.room(0, 0);
+        f.give(&nv, w, h);
+        s.room(16, 9);
+        f.still(&nv, w, h);
+        let t = Instant::now();
+        while s.take().is_none_or(|p| p.w != 16) { assert!(t.elapsed() < Duration::from_secs(2)); std::thread::sleep(Duration::from_millis(2)); }
+        drop(f);
+        let t = Instant::now();
+        while s.fresh.load(Relaxed) != 0 { assert!(t.elapsed() < Duration::from_secs(1)); std::thread::sleep(Duration::from_millis(2)); } // (back to the decoder)
     }
     #[test]
     fn colours() {

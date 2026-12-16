@@ -209,8 +209,12 @@ impl App {
         let bar = self.bar_height();
         let whole = r(a.x + 8.0, a.bottom() - 65.0 - bar, a.w - 17.0, 57.0 + bar);
         let dock = r(whole.x, a.bottom() - 65.0, whole.w, 57.0);
-        self.g.push(r(a.x, a.y + top + 1.0, a.w - 1.0, whole.y - a.y - top - 9.0));
-        let mut y = a.y + top + 9.0;
+        let seen = r(a.x, a.y + top + 1.0, a.w - 1.0, whole.y - a.y - top - 9.0);
+        self.g.push(seen);
+        self.x.side.0 = self.x.side.0.clamp(0.0, self.x.side.1);
+        let mut y = a.y + top + 9.0 - self.x.side.0;
+        let begin = y;
+        self.x.chan_spots.clear();
         let rooms = std::mem::take(&mut self.rooms);
         for (i, room) in rooms.iter().enumerate() {
             if i > 0 { y += 16.0; }
@@ -223,8 +227,10 @@ impl App {
             let mut x = h.x + 30.0;
             if room.voice { self.g.icon("volume_up", x, h.y + 5.0, 16.0, c); x += 20.0; }
             self.g.textc(&room.name.to_uppercase(), x, h.y + 13.5, st(12.64, 700).spacing(0.76).max(h.right() - x - 8.0), c);
+            if self.dragging(&room.id) { self.g.rect(h, fade(bg1(), 0.6)); }
             self.hit(h, Act::Fold(room.name.clone()), Cursor::Hand, "");
             y += 26.0;
+            self.x.chan_spots.push(manage::Spot { id: room.id.clone(), room: room.id.clone(), head: true, voice: room.voice, at: h, end: h.bottom() });
             for b in &room.boards {
                 let on = b.id == self.board;
                 let unread = self.unread.get(&b.id).copied();
@@ -240,10 +246,16 @@ impl App {
                 if let Some(n) = unread.filter(|n| *n > 0) { let t = n.to_string(); let l = self.g.layout(&t, st(10.56, 800), &[]); let bw = (l.w + 8.0).max(16.0); let p = r(w.right() - 8.0 - bw, w.mid().1 - 8.0, bw, 16.0); self.g.round(p, 8.0, RED); self.g.centre(&t, p, st(10.56, 800), strong()); }
                 self.hit(w, if room.voice { Act::Call(b.id.clone()) } else { Act::Open(b.id.clone()) }, Cursor::Hand, "");
                 y += 30.0;
+                if self.dragging(&b.id) { self.g.rect(w, fade(bg1(), 0.6)); }
                 if room.voice { y = self.occupants(&b.id, w, y); }
+                self.x.chan_spots.push(manage::Spot { id: b.id.clone(), room: room.id.clone(), head: false, voice: room.voice, at: w, end: y });
             }
         }
         self.rooms = rooms;
+        self.paint_drag();
+        let all = y - begin + 12.0;
+        self.x.side.1 = (all - seen.h).max(0.0);
+        if self.x.side.1 > 0.0 { let k = (seen.h * seen.h / all).max(30.0); self.g.round(r(seen.right() - 5.0, seen.y + (seen.h - k) * (self.x.side.0 / self.x.side.1).min(1.0), 4.0, k), 2.0, bg3()); }
         self.g.pop();
 
         self.g.round(whole, 10.0, bg2());

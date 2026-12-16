@@ -350,7 +350,7 @@ impl App {
     fn rule(&mut self, p: &mut Pen) { p.y += 24.0; self.g.rect(r(p.x, p.y, p.w, 1.0), line()); p.y += 22.0; }
     fn unsaved(&self, x: f64, cy: f64) { self.g.circle(x + 3.5, cy, 3.5, YELLOW); self.g.textc("Unsaved changes", x + 14.0, cy, st(13.6, 400), YELLOW); }
     /// A box of several lines.
-    fn area(&mut self, b: Box_, a: Rect, hint: &str) {
+    pub fn area(&mut self, b: Box_, a: Rect, hint: &str) {
         let f = self.focus == Some(b);
         self.g.round(a, 6.0, bg2());
         self.g.border(a, 6.0, 1.0, if f { accent() } else { line() });
@@ -1163,6 +1163,7 @@ impl App {
     pub fn chosen_file(&mut self, then: &str, got: Result<Option<std::path::PathBuf>, String>) {
         let p = match got { Ok(Some(p)) => p, Ok(None) => return, Err(e) => return self.toast(e) };
         if then == "account-key" { self.x.import = Some(p); self.error.clear(); self.focus(Some(Box_::S("im-pass"))); return; }
+        if then == "server-icon" || then == "server-banner" { return self.manage_chosen(then == "server-icon", p); }
         if self.set.is_none() { return; }
         match then {
             "pfp" | "banner" | "look" => {
@@ -1228,7 +1229,11 @@ impl App {
         match what {
             // Boxes in the question being asked.
             "ask-voice" => if let Some(Dialog::Ask(q)) = &mut self.dialog { q.voice = Some(!arg.is_empty()); },
-            "ask-private" => if let Some(Dialog::Ask(q)) = &mut self.dialog { q.private = q.private.map(|p| !p); },
+            "ask-private" => if let Some(Dialog::Ask(q)) = &mut self.dialog {
+                q.private = q.private.map(|p| !p);
+                // Your own roles come along, or you'd shut yourself out.
+                if q.private == Some(true) && !q.roles.iter().any(|r| r.2) { for r in &mut q.roles { r.2 = q.mine.contains(&r.0); } }
+            },
             "ask-role" => if let (Some(Dialog::Ask(q)), Ok(i)) = (&mut self.dialog, arg.parse::<usize>()) { if let Some(r) = q.roles.get_mut(i) { r.2 = !r.2; } },
             "token-ok" => if let Some(Dialog::Token { ok, .. }) = &mut self.dialog { *ok = !*ok; },
             "claim" => self.api("claim", arg, "POST", "/api/claims".into(), Some(jobj! { "username": arg })),

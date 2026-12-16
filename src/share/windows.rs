@@ -317,7 +317,7 @@ fn copy(win: usize, at: Rect, w: usize, h: usize, fps: u32, tee: Arc<Tee>) -> Fe
             }
             first = false;
             s.make(f, w, h, &mut n);
-            tee.offer(&n);
+            tee.offer(&n, w, h);
             if out.write_all(&n).is_err() { break; }
         }
         Ok(())

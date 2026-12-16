@@ -53,6 +53,10 @@ pub enum Cmd {
     RemoveServer(String),
     /// The servers in their new order, by address.
     OrderServers(Vec<String>),
+    /// A picture for the server: its bytes as they are.
+    Put { what: &'static str, note: String, path: String, mime: &'static str, body: Vec<u8> },
+    /// The channels, again.
+    Rooms,
     /// Leaves the server on screen for good.
     LeaveServer,
     /// Of the servers every account here shared: these are this one's (None: none are).
@@ -1033,6 +1037,14 @@ impl Core {
                 let got = l.http.json(method, &path, body.as_ref()).map_err(|e| if e.status() == 404 && e.msg == "HTTP 404" { "this server needs updating for that".into() } else { e.msg });
                 self.ui(Ev::Answer { what, note, got });
             }
+            Cmd::Put { what, note, path, mime, body } => {
+                let got = l.http.raw("POST", &path, Some((mime, &body))).map_err(|e| e.msg).and_then(|r| {
+                    let j = Json::parse(&String::from_utf8_lossy(&r.body)).unwrap_or_default();
+                    if r.status < 400 { Ok(j) } else if r.status == 404 && j.s("error").is_empty() { Err("this server needs updating for that".into()) } else if r.status == 413 { Err("the picture’s too big for this server".into()) } else { Err(Some(j.s("error")).filter(|e| !e.is_empty()).unwrap_or(format!("HTTP {}", r.status))) }
+                });
+                self.ui(Ev::Answer { what, note, got });
+            }
+            Cmd::Rooms => self.rooms(),
             Cmd::Blob { what, note, path } => { let _ = l.fetch.send(Fetch::Blob(what, note, path)); }
             Cmd::Zip(v) => { let _ = l.fetch.send(Fetch::Zip(v)); }
             Cmd::Typing(on) => if !(on && self.presence == "invisible") { let _ = self.send(jobj! { "type": "typing", "typing": on }); },
@@ -1180,7 +1192,12 @@ impl Core {
             "pfp_request" => self.give("pfp"),
             "profile_request" => self.give("profile"),
             "profile_updated" => self.ui(Ev::Profile(j.s("username"))),
-            "server_updated" | "theme_updated" => if let Ok(i) = l.http.get("/api/info") { self.ui(Ev::Info(i)); },
+            "server_updated" | "theme_updated" => if let Ok(i) = l.http.get("/api/info") {
+                // Its name may be another now: in the list too.
+                let (d, n) = (l.domain.clone(), i.s("name"));
+                if !n.is_empty() && account::call_server(self.slug(), &d, &n) { self.show_servers(); }
+                self.ui(Ev::Info(i));
+            },
             "pfp_updated" => { let _ = l.fetch.send(Fetch::Picture(j.s("username"), j.i("updated_at").max(1))); }
             "action_denied" => { self.call_denied(); let m = j.s("message"); self.ui(Ev::Toast(if m.is_empty() { "You don’t have permission to do that".into() } else { m })); }
             "rate_limited" => self.ui(Ev::Toast("You're sending too fast — wait a second".into())),
