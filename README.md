@@ -31,8 +31,12 @@ PulseAudio or PipeWire (with pipewire-pulse) running, and nothing installed to b
 Wayland itself, with `CHRISCORD_WAYLAND=1` (files can't be dropped on it there).
 
 Optional, and only that feature is missing without them: GTK 3, `zenity` or `kdialog` to choose
-files; Enchant 2 and a dictionary for spelling; `ffmpeg` to play videos and sound, and to convert videos; `pw-play`, `paplay`
+files; Enchant 2 and a dictionary for spelling; `pw-play`, `paplay`
 or `aplay` for sounds; a keyring (GNOME Keyring, KWallet) to keep "Keep me signed in" in.
+
+FFmpeg, for playing and converting videos, is built into the app from `ffmpeg/` on 64-bit Windows and
+Linux. It's there ready made; `ffmpeg/build-ffmpeg.sh` makes it again. It's under the GPL: the
+licence and where its source is are beside it.
 
 **Windows** builds and has been run under Wine, where its window is pixel for pixel the Linux
 one; it hasn't been tried on a real Windows machine. **macOS** has the code it needs but has

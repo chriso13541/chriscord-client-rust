@@ -29,7 +29,7 @@
   and shrinks, side panels slide, and dialogs, menus, settings and screens fade. Appearance has
   a switch for it
 - Videos and sound playing in the chat: skipping, volume, fullscreen, and the same keys (Space or
-  K, ← →, J L, M, F). FFmpeg decodes them (see below); without one they're files to save
+  K, ← →, J L, M, F). FFmpeg, which comes with the app, decodes them (see below)
 - Who's behind a reaction, when it's pointed at; past fourteen of them the rest fold away
 - The connection: how quickly the server answers (now, lately, how steady, how many lost), and
   what encrypts it, from the shield beside your name
@@ -139,9 +139,11 @@ On two cores without a graphics card: 4 % of one for the app and 4 % for FFmpeg 
 video in the chat; 5 and 31 for one of 1920 × 1080 at 60 a second, 27 and 52 for that in fullscreen
 at 1280 × 800.
 
-It wants an FFmpeg that reads `http` and writes `rawvideo` and `pcm_s16le`, as any ordinary build
-does: `ffmpeg` beside the app, then the one on the PATH, then the Go client's own. The Go client's
-Windows one is built without those three, so it can't be used as it is.
+The FFmpeg comes inside the app (`ffmpeg/`, 4 MB of it), and is unpacked into the cache folder the
+first time it's needed. It's made by the Go client's recipe, so it has the same capture and
+encoders for webcams and screen sharing, and on Windows also what playing needs: reading `http`,
+and writing `rawvideo` and `pcm_s16le`. An `ffmpeg` put beside the app is used instead of it, and the one on
+the PATH if neither's there. The same one converts videos before they're sent.
 
 ## Keeping it looking the same
 

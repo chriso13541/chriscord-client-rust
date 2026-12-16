@@ -1,6 +1,7 @@
 //! Builds RNNoise (rnnoise/: noise suppression, with its trained model)
 //! from its own C source.
 fn main() {
+    ffmpeg();
     println!("cargo:rerun-if-changed=rnnoise");
     let c = ["celt_lpc", "denoise", "kiss_fft", "nnet", "nnet_default", "parse_lpcnet_weights", "pitch", "rnn", "rnnoise_data", "rnnoise_tables"];
     // (It's part of what's heard every 10 ms: never unoptimised.)
@@ -12,4 +13,19 @@ fn main() {
         if std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "x86_64") { b.define("OPUS_X86_MAY_HAVE_SSE2", None); }
     }
     b.files(c.map(|f| format!("rnnoise/{f}.c"))).include("rnnoise").define("RNNOISE_BUILD", None).opt_level(2).warnings(false).compile("rnnoise");
+}
+
+/// The FFmpeg in ffmpeg/ for what's being built, if there is one, goes in the app.
+fn ffmpeg() {
+    let var = |n: &str| std::env::var(n).unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(ffmpeg_inside)");
+    println!("cargo:rerun-if-changed=ffmpeg/windows");
+    println!("cargo:rerun-if-changed=ffmpeg/linux");
+    if var("CARGO_CFG_TARGET_ARCH") != "x86_64" { return; }
+    let p = match var("CARGO_CFG_TARGET_OS").as_str() { "windows" => "windows/ffmpeg.exe.gz", "linux" => "linux/ffmpeg.gz", _ => return };
+    let p = std::path::Path::new(&var("CARGO_MANIFEST_DIR")).join("ffmpeg").join(p);
+    if p.is_file() {
+        println!("cargo:rustc-cfg=ffmpeg_inside");
+        println!("cargo:rustc-env=FFMPEG_INSIDE={}", p.display());
+    }
 }

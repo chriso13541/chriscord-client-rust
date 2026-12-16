@@ -1,5 +1,5 @@
 //! Making videos playable for everyone before they're sent (transcode.go),
-//! with the FFmpeg on this computer, doing as little as it can: an MP4 with
+//! with the FFmpeg inside the app (player/tool.rs), doing as little as it can: an MP4 with
 //! H.264 and AAC goes as it is, H.264 in anything else is only repackaged,
 //! and the rest is converted.
 
@@ -21,7 +21,7 @@ pub fn cores() -> usize { std::thread::available_parallelism().map_or(1, |n| n.g
 pub fn threads(cpu: i64) -> Option<usize> { (1..100).contains(&cpu).then(|| ((cores() as i64 * cpu + 50) / 100).max(1) as usize) }
 
 fn ask(args: &[&str]) -> Option<(bool, String)> {
-    let o = crate::util::quiet(&mut Command::new("ffmpeg")).args(["-hide_banner", "-nostdin"]).args(args).stdin(Stdio::null()).output().ok()?;
+    let o = crate::util::quiet(&mut Command::new(crate::player::ffmpeg()?)).args(["-hide_banner", "-nostdin"]).args(args).stdin(Stdio::null()).output().ok()?;
     Some((o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()))
 }
 
@@ -34,7 +34,7 @@ pub fn nvenc(again: bool) -> Result<bool, String> {
     let r = match ask(&["-encoders"]) {
         None => Err("FFmpeg isn't installed, so videos are sent as they are.".into()),
         Some((_, l)) if !l.contains(" h264_nvenc ") => Ok(false),
-        Some(_) if !Path::new("/proc/driver/nvidia").exists() => Ok(false),
+        Some(_) if cfg!(target_os = "linux") && !Path::new("/proc/driver/nvidia").exists() => Ok(false),
         Some(_) => match ask(&["-loglevel", "error", "-filter_complex", "color=c=black:s=640x360:r=30:d=1[v]", "-map", "[v]", "-c:v", "h264_nvenc", "-b:v", "2M", "-f", "null", "-"]) {
             Some((true, _)) => Ok(true),
             Some((_, e)) if e.contains("required nvenc API version") => Err("Your NVIDIA driver is older than this FFmpeg needs for its encoder. Updating the driver fixes it.".into()),
@@ -86,7 +86,9 @@ pub fn convert(p: &Path, stop: &AtomicBool, progress: &dyn Fn(u8)) -> Res<Option
     let dir = crate::util::cache_dir().join("convert").join(crate::util::hex(&crate::crypto::random_n::<8>()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = dir.join(format!("{}.mp4", p.file_stem().unwrap_or_default().to_string_lossy()));
-    let mut c = if low && cfg!(unix) { let mut c = Command::new("nice"); c.args(["-n", "15", "ffmpeg"]); c } else { Command::new("ffmpeg") };
+    let Some(f) = crate::player::ffmpeg() else { return Ok(None) };
+    let mut c = if low && cfg!(unix) { let mut c = Command::new("nice"); c.args(["-n", "15"]).arg(f); c } else { Command::new(f) };
+    crate::util::quiet(&mut c);
     c.args(["-hide_banner", "-nostdin", "-y"]);
     let n = threads(cpu).map(|n| n.to_string());
     if let Some(n) = &n { c.args(["-threads", n]); }

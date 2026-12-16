@@ -584,6 +584,7 @@ dependencies = [
  "cosmic-text",
  "cpal",
  "fast_image_resize",
+ "flate2",
  "image",
  "ml-dsa",
  "ml-kem",
