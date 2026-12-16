@@ -134,6 +134,8 @@ pub struct App {
     boxes: HashMap<Box_, Field>,
     focus: Option<Box_>,
     active: bool,
+    /// Nothing of the window can be seen.
+    unseen: bool,
     last_key: Instant,
     beat: (bool, u128),
     toasts: Vec<(String, Instant)>,
@@ -230,7 +232,7 @@ pub fn run() -> Result<(), String> {
     let boxes = [(Box_::Pass, true, false), (Box_::Name, false, false), (Box_::New, true, false), (Box_::Again, true, false), (Box_::Addr, false, false), (Box_::Key, true, false), (Box_::Compose, false, true), (Box_::Edit, false, true), (Box_::Find, false, false), (Box_::Search, false, false)];
     let mut a = App {
         win, g: Gfx::new(), core, screen: Screen::Gate, dialog: None, dirty: true, zoom: (prefs.i("zoom") as f64 / 100.0).clamp(0.5, 3.0), mouse: (-1.0, -1.0), hits: vec![], hover: vec![], held: None,
-        boxes: boxes.into_iter().map(|(b, s, m)| (b, Field::new(s, m))).collect(), focus: Some(Box_::Pass), active: true, last_key: Instant::now(), beat: (true, 0), toasts: vec![], busy: false, error: String::new(),
+        boxes: boxes.into_iter().map(|(b, s, m)| (b, Field::new(s, m))).collect(), focus: Some(Box_::Pass), active: true, unseen: false, last_key: Instant::now(), beat: (true, 0), toasts: vec![], busy: false, error: String::new(),
         accounts: vec![], picked: String::new(), servers: vec![], me: String::new(), domain: String::new(), name: String::new(), joining: String::new(), offline: false, warning: String::new(),
         rooms: vec![], folded: HashSet::new(), board: String::new(), chans: HashMap::new(), unread: HashMap::new(), people: People::default(), voice: HashMap::new(), calls: Calls::default(), call: None, hushed: (false, false), talking: HashMap::new(), keys: Default::default(), typing: HashMap::new(), typed: None,
         members: prefs.b("members") || prefs.is_null(), status: "online", reply: None, editing: None, flash: None, pics: HashMap::new(), files: HashMap::new(), links: vec![],
@@ -808,6 +810,7 @@ impl App {
         match i {
             Input::Redraw | Input::Resized => self.dirty = true,
             Input::Maximised(_) => self.dirty = true,
+            Input::Unseen(u) => if u != self.unseen { self.unseen = u; self.dirty = true; if u { self.stage_rest(); } }
             Input::Focus(f) => { self.active = f; if !f { self.menu = None; } self.last_key = Instant::now(); self.dirty = true; if f { let b = self.board.clone(); self.unread.remove(&b); } }
             Input::Move(x, y) => {
                 self.mouse = (x / k, y / k);

@@ -160,6 +160,8 @@ impl App {
         self.win.present(&self.g.px.borrow());
         true
     }
+    /// Nobody can see the window: nothing's decoded until they can.
+    pub fn stage_rest(&mut self) { for (_, s) in video::all() { s.room(0, 0); } }
     /// After everything's drawn: what isn't on screen needn't be decoded.
     pub fn stage_seen(&mut self) {
         if self.call.is_none() { return; }
@@ -273,10 +275,13 @@ impl App {
             if a.h > 100.0 { self.g.centre("Your own preview is hidden", r(a.x, cy + 16.0, a.w, 18.0), st(12.0, 400), 0xffffff80); }
         } else {
             let show = video::show(&of(&t.id));
-            show.room((a.w * k).round() as usize, (a.h * k).round() as usize);
+            // Your own stream rests while you're in another app: a game, more
+            // than likely, that can use what decoding and drawing it takes.
+            if self.unseen || mine && !self.active { show.room(0, 0); } else { show.room((a.w * k).round() as usize, (a.h * k).round() as usize); }
             let bad = show.bad.lock().unwrap().clone();
             match self.x.stage.pics.get(&t.id) {
                 _ if !bad.is_empty() => { let l = self.g.layout(&bad, st(13.1, 400).wrap(a.w - 32.0, 18.0), &[]); self.g.draw(&l, a.mid().0 - l.w / 2.0, a.mid().1 - l.h / 2.0, 0xffffffb3); }
+                None if mine && !self.active => {}
                 None => self.g.centre("Connecting…", a, st(13.6, 400), 0xffffff99),
                 Some(i) => {
                     // Made to fit exactly, unless the tile's only just changed size.

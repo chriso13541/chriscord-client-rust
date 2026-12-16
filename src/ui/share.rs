@@ -236,6 +236,10 @@ impl App {
         let (Live::On(i), Some(w)) = (self.x.share.now.clone(), self.x.share.want.clone()) else { return };
         let (look, small) = (self.x.share.look, a.h < 130.0);
         let hot = self.hot(a);
+        if look && !self.active && !hot {
+            self.g.rect(a, 0x00000099);
+            if a.w > 200.0 { self.g.centre("Preview paused while you’re in another app", a, st(12.8, 600), 0xffffffd9); }
+        }
         if !look { self.g.shade(a, 0.0, rgb(0x232a36), rgb(0x0b0d11), true); }
         let name = if w.window { w.name.clone() } else if w.name == "Screen or window" || w.name == "Your screen" { "your screen".into() } else { w.name.clone() };
         if !look || hot {

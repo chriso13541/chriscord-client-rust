@@ -38,6 +38,8 @@ pub enum Input {
     /// While `raw` is on: a key or mouse button by the name browsers give it, and whether it went down.
     Raw(String, bool),
     Focus(bool), Maximised(bool), Close,
+    /// None of the window can be seen: it's minimised, or (where that's said) covered.
+    Unseen(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -199,15 +201,19 @@ impl ApplicationHandler for Window {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
         match e {
             WindowEvent::CloseRequested => self.out.push(Input::Close),
-            WindowEvent::RedrawRequested => { self.shown.clear(); self.out.push(Input::Redraw); }
+            WindowEvent::RedrawRequested => { self.shown.clear(); self.out.push(Input::Unseen(false)); self.out.push(Input::Redraw); }
+            WindowEvent::Occluded(o) => self.out.push(Input::Unseen(o)),
             WindowEvent::Resized(s) => {
+                // (What Windows makes of a minimised one.)
+                if cfg!(windows) { self.out.push(Input::Unseen(s.width == 0 || s.height == 0)); }
                 if (s.width as i32, s.height as i32) != (self.pw, self.ph) && s.width > 0 && s.height > 0 { (self.pw, self.ph) = (s.width as i32, s.height as i32); self.out.push(Input::Resized); }
                 let m = self.win.is_maximized();
                 if m != self.maximised { self.maximised = m; self.out.push(Input::Maximised(m)); }
             }
             WindowEvent::Moved(_) => self.rate = Self::rate(&self.win),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => { self.dpi = scale_factor; self.rate = Self::rate(&self.win); self.out.push(Input::Resized); }
-            WindowEvent::Focused(f) => self.out.push(Input::Focus(f)),
+            // (X11 doesn't say it's been minimised, and may even say it's in front.)
+            WindowEvent::Focused(f) => { if self.win.is_minimized() == Some(true) { self.out.push(Input::Unseen(true)); } self.out.push(Input::Focus(f)); }
             WindowEvent::ModifiersChanged(m) => { let s = m.state(); self.mods = Mods { ctrl: if cfg!(target_os = "macos") { s.super_key() } else { s.control_key() }, shift: s.shift_key(), alt: s.alt_key() }; }
             WindowEvent::CursorMoved { position: p, .. } => { self.at = (p.x, p.y); if let Some(Input::Move(..)) = self.out.last() { self.out.pop(); } self.out.push(Input::Move(p.x, p.y)); }
             WindowEvent::CursorLeft { .. } => self.out.push(Input::Leave),
