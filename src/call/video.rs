@@ -96,15 +96,15 @@ impl Streams {
     }
 }
 
-/// Your own camera, to see for yourself: decoded like anyone else's, and
+/// Your own camera or screen, to see for yourself: decoded like anyone else's, and
 /// only while it's on screen. On a thread of its own, so a slow one never
 /// holds up what's sent.
 pub struct Own { to: SyncSender<(bool, Vec<u8>)>, show: Arc<Show>, /** Some were dropped: nothing more till a keyframe. */ wait: bool }
 impl Own {
-    pub fn new(who: &str, wake: Arc<dyn Fn() + Send + Sync>) -> Own {
-        let of: Of = (who.into(), false);
+    pub fn new(who: &str, screen: bool, wake: Arc<dyn Fn() + Send + Sync>) -> Own {
+        let of: Of = (who.into(), screen);
         let show = show(&of);
-        show.mirror.store(true, Relaxed);
+        show.mirror.store(!screen, Relaxed);
         let (to, rx) = sync_channel::<(bool, Vec<u8>)>(8);
         let s = show.clone();
         let _ = std::thread::Builder::new().name("video".into()).spawn(move || {

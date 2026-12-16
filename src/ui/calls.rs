@@ -94,7 +94,9 @@ impl App {
             let q = r(right + 33.0, b.y + 12.0, 28.0, 28.0);
             let c = if self.hot(q) { RED } else { muted() };
             self.tool("call_end", q, 20.0, c, Act::Do("call-end", String::new()), "Disconnect");
-            self.camera_button(r(b.x + 8.0, b.y + 52.0, b.w - 16.0, 36.0), stage == Stage::On);
+            let w = (b.w - 24.0) / 2.0;
+            self.camera_button(r(b.x + 8.0, b.y + 52.0, w, 36.0), stage == Stage::On);
+            self.share_button(r(b.x + 16.0 + w, b.y + 52.0, w, 36.0), stage == Stage::On);
         }
         self.g.pop();
     }
@@ -192,6 +194,7 @@ impl App {
                 ("toggle_noise", true) => { self.call_do("call-noise"); }
                 ("toggle_input_mode", true) => { let on = audio::push_to_talk(); self.prefs.at("audio").set("ptt", !on); self.save_prefs(); self.toast(if on { "Voice activity" } else { "Push to talk" }); }
                 ("toggle_camera", true) => self.camera_toggle(),
+                ("toggle_screen_share", true) => self.share_toggle(),
                 ("disconnect_voice", true) => if self.call.is_some() { self.call_do("call-end"); },
                 _ => {}
             }

@@ -18,11 +18,11 @@ use str0m::media::{Direction, MediaKind, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 
-pub enum Ev { Up, /** It broke, or never got through: make another. */ Down, /** A way to reach us, found since the offer. */ Candidate { candidate: String, mid: String }, /** Part of someone's camera or (true) screen. */ Picture(String, bool, Packet), /** Their shared screen's sound: its number, and when it's from (48 kHz). */ Screen(String, u64, u64, Arc<[u8]>), /** Someone's packet, and its number. */ Sound(String, u64, Arc<[u8]>) }
+pub enum Ev { Up, /** It broke, or never got through: make another. */ Down, /** A way to reach us, found since the offer. */ Candidate { candidate: String, mid: String }, /** Part of someone's camera or (true) screen. */ Picture(String, bool, Packet), /** Their shared screen's sound: its number, and when it's from (48 kHz). */ Screen(String, u64, u64, Arc<[u8]>), /** Someone's packet, and its number. */ Sound(String, u64, Arc<[u8]>), /** A viewer needs a whole picture of your screen (3: of its smaller version) to start from. */ Whole(usize) }
 type On = Box<dyn Fn(Ev) + Send + Sync>;
 
 struct In {
-    rtc: Rtc, mic: Mid, /** Your camera, your screen and its sound. */ share: [Mid; 3], pending: Option<SdpPendingOffer>, names: HashMap<Mid, (Line, String)>,
+    rtc: Rtc, mic: Mid, /** Your camera, your screen, its sound, and a smaller version of it. */ share: [Mid; 4], pending: Option<SdpPendingOffer>, names: HashMap<Mid, (Line, String)>,
     local: Vec<SocketAddr>, held: Vec<Candidate>, routes: HashMap<IpAddr, Option<IpAddr>>,
     next: Instant, since: Instant, up: bool, down: Option<Instant>, over: bool,
     /** The next number for each line's packets. */ seq: HashMap<Mid, u64>, sound: HashMap<Mid, Order<(u64, Arc<[u8]>)>>,
@@ -75,7 +75,7 @@ impl Net {
         let mic = api.add_media(MediaKind::Audio, Direction::SendOnly, Some("chriscord-mic".into()), Some("audio".into()), None);
         for _ in 0..others.max(1) { api.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None); }
         // After those, as the server goes by their order. It tells these apart by their names.
-        let share = [(MediaKind::Video, "chriscord-video", "video"), (MediaKind::Video, "chriscord-screen", "screen"), (MediaKind::Audio, "chriscord-screen", "screenaudio")].map(|(k, s, t)| api.add_media(k, Direction::SendOnly, Some(s.into()), Some(t.into()), None));
+        let share = [(MediaKind::Video, "chriscord-video", "video"), (MediaKind::Video, "chriscord-screen", "screen"), (MediaKind::Audio, "chriscord-screen", "screenaudio"), (MediaKind::Video, "chriscord-screenlow", "screenlow")].map(|(k, s, t)| api.add_media(k, Direction::SendOnly, Some(s.into()), Some(t.into()), None));
         let (offer, pending) = api.apply().ok_or("nothing to offer")?;
         let t = Instant::now();
         let n = Arc::new(Net { io: Mutex::new(In { rtc, mic, share, pending: Some(pending), names: HashMap::new(), local, held: vec![], routes: HashMap::new(), next: t, since: t, up: false, down: None, over: false, seq: HashMap::new(), sound: HashMap::new(), sent: HashMap::new() }), socks, server, on });
@@ -126,7 +126,11 @@ impl Net {
                             }
                         }
                     }
-                    Event::RawPacket(r) => if let RawPacket::RtcpRx(Rtcp::Nack(n)) = *r { again(io, n); },
+                    Event::RawPacket(r) => match *r {
+                        RawPacket::RtcpRx(Rtcp::Nack(n)) => again(io, n),
+                        RawPacket::RtcpRx(Rtcp::Pli(p)) => { let m = io.rtc.direct_api().stream_tx(&p.ssrc).map(|s| s.mid()); if let Some(i) = m.and_then(|m| io.share.iter().position(|s| *s == m)).filter(|i| *i % 2 == 1) { out.push(Ev::Whole(i)); } }
+                        _ => {}
+                    },
                     _ => {}
                 },
                 Err(e) => { log!("call: the connection failed: {e}"); io.over = true; out.push(Ev::Down); break; }
@@ -185,8 +189,8 @@ impl Net {
     }
     /// Sends 20 ms of sound, sealed. `at`: how many frames since the start.
     pub fn send(&self, at: u64, data: Vec<u8>) { self.with(|io| { let m = io.mic; write(io, m, Codec::Opus, at * super::codec::FRAME as u64, vec![data]); }) }
-    /// Sends a whole sealed frame of your camera (0), your screen (1) or its
-    /// sound (2), from `ms` on the share's own clock.
+    /// Sends a whole sealed frame of your camera (0), your screen (1), its
+    /// sound (2) or its smaller version (3), from `ms` on the share's clock.
     pub fn send_share(&self, what: usize, ms: f64, data: Vec<u8>) {
         self.with(|io| {
             let m = io.share[what];

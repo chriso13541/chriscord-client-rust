@@ -48,7 +48,7 @@ cc = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-x11rb = "0.13" # (which keys are held, for push to talk)
+x11rb = { version = "0.13", features = ["randr"] } # (which keys are held, for push to talk; and what can be shared)
 pulseaudio = "0.3" # (its protocol, in Rust: PipeWire speaks it too)
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

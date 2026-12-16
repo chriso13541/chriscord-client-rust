@@ -33,7 +33,7 @@ pub enum State { On(Info), /** Why, if it wasn't asked to. */ Off(String) }
 // ── Which there are, and what they can do ────────────────────────────────────
 
 /// What FFmpeg says, however it ends; it's given this long.
-fn ask(args: &[&str], secs: u64) -> Option<(bool, String)> {
+pub fn ask(args: &[&str], secs: u64) -> Option<(bool, String)> {
     let mut k = quiet(&mut Command::new(ffmpeg()?)).args(["-hide_banner", "-nostdin"]).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let read = |mut r: Box<dyn Read + Send>| std::thread::spawn(move || { let mut b = vec![]; let _ = r.read_to_end(&mut b); b });
     let (o, e) = (read(Box::new(k.stdout.take()?)), read(Box::new(k.stderr.take()?)));
@@ -163,7 +163,7 @@ fn try_all() { std::thread::scope(|s| for e in ["h264_nvenc", "h264_qsv", "h264_
 /// Intel's own where there's an Intel chip, or else Windows' (AMD, mostly).
 fn hardware() -> Result<&'static str, String> { if works("h264_qsv").is_empty() { return Ok("h264_qsv"); } let m = works("h264_mf"); if m.is_empty() { Ok("h264_mf") } else { Err(m) } }
 fn nvenc() -> Result<&'static str, String> { let w = works("h264_nvenc"); if w.is_empty() { Ok("h264_nvenc") } else { Err(w) } }
-fn encoder(choice: &str) -> Res<&'static str> {
+pub fn encoder(choice: &str) -> Res<&'static str> {
     match choice {
         "nvenc" => nvenc().map_err(|e| format!("NVIDIA NVENC can't be used: {e}")),
         "hardware" => hardware().map_err(|e| format!("Hardware H.264 can't be used: {e}")),
@@ -171,7 +171,7 @@ fn encoder(choice: &str) -> Res<&'static str> {
         _ => { if WINDOWS { try_all(); } Ok(nvenc().or_else(|_| hardware()).unwrap_or("libx264")) }
     }
 }
-fn called(enc: &str) -> &'static str { match enc { "h264_nvenc" => "H.264 on your NVIDIA card", "h264_qsv" => "H.264 on Intel Quick Sync", "h264_mf" => "H.264 on your graphics card", _ => "H.264 on the CPU" } }
+pub fn called(enc: &str) -> &'static str { match enc { "h264_nvenc" => "H.264 on your NVIDIA card", "h264_qsv" => "H.264 on Intel Quick Sync", "h264_mf" => "H.264 on your graphics card", _ => "H.264 on the CPU" } }
 /// For settings: (id, name, why not).
 pub fn encoders() -> Vec<(&'static str, String, String)> {
     try_all();

@@ -9,7 +9,7 @@ mod player;
 mod prefs;
 mod preview;
 mod remember;
-mod video; mod json; mod lanes; mod net; mod pins; mod roster; mod search; mod session; mod ui; mod util;
+mod video; mod json; mod lanes; mod net; mod pins; mod roster; mod search; mod session; mod share; mod ui; mod util;
 /// `--crypto-vectors`: one operation per line on stdin, its result on stdout
 /// (tools/check_crypto.py compares them with independent implementations).
 fn crypto_vectors() {
@@ -133,6 +133,8 @@ fn cli() {
         Ev::Call(Some(c)) => println!("call {} {} on {} {:?} code={} {:?}", c.board, c.channel, c.server, c.stage, c.code.replace(' ', ""), c.with),
         Ev::Speaking(u, on) => println!("speaking {u} {on}"),
         Ev::Camera(s) => println!("cam {s:?}"),
+        Ev::Share(s) => println!("share {s:?}"),
+        Ev::Viewers(v) => println!("viewers {v:?}"),
         Ev::Mute(m, d) => println!("mute {m} {d}"),
         Ev::Moved { by, to } => println!("moved {to} by {by}"),
         Ev::List(p) => println!("list {} {} yours={} waiting={:?} diffs={:?} members={:?} history={:?}", p.state, p.code, p.yours, p.waiting, p.diffs, p.members.iter().map(|m| format!("{}{}{}", m.name, if m.owner { "*" } else if m.manager { "+" } else { "" }, if m.kind == "member" { "" } else { "~" })).collect::<Vec<_>>(), p.history.first()),
@@ -192,9 +194,12 @@ fn cli() {
             // list <propose|approve|reject|withdraw|accept|start|invite> <json>
             "look" => Cmd::Look,
             "list" => { let w = n(); let w = ["propose", "approve", "reject", "withdraw", "accept", "start", "invite"].into_iter().find(|x| *x == w).unwrap_or("?"); Cmd::List(w, json::Json::parse(a.split_once(' ').map_or("", |x| x.1)).unwrap_or_default()) }
-            "watch" => { let who = n(); let on = n() == "1"; call::video::show(&(who.clone(), true)).room(640, 360); Cmd::WatchScreen { who, on, most: (n().parse().unwrap_or(0), n().parse().unwrap_or(0)) } }
+            "watch" => { let who = n(); let on = n() == "1"; call::video::show(&(who.clone(), true)).room(640, 360); let m = n(); Cmd::WatchScreen { who, on, most: m.split_once(' ').and_then(|(h, f)| Some((h.parse().ok()?, f.parse().ok()?))).unwrap_or((0, 0)) } }
             "camera" => { let who = n(); call::video::show(&(who, false)).room(640, 360); continue; }
 // camera on [id [WxH [fps [encoder]]]], or off
+            // share <id> <lines> <a second> [sound], or share off; sources
+            "share" => { let (id, h, rest) = (n(), n(), n()); let mut w = rest.split(' '); let fps = w.next().and_then(|f| f.parse().ok()).unwrap_or(30); Cmd::Share((id != "off").then(|| share::Want { window: id.starts_with("xw:") || id.starts_with("w:"), name: id.clone(), id, height: h.parse().unwrap_or(0), fps, encoder: String::new(), sound: w.next() == Some("sound"), resume: true })) }
+            "sources" => { match share::unavailable().map_or_else(share::list, Err) { Ok(v) => for s in v { println!("source {} {:?} {} {}x{} {} {}", s.id, s.name, s.app, s.w, s.h, s.note, s.look.map_or("-".into(), |l| format!("{}x{} {:08x}", l.1, l.2, l.0[l.0.len() / 2]))); }, Err(e) => println!("sources: {e}") } continue; }
             "cam" => { let on = n() == "on"; let (id, rest) = (n(), n()); let mut w = rest.split(' ').map(String::from); let (size, fps, encoder) = (w.next().unwrap_or_default(), w.next().unwrap_or_default(), w.next().unwrap_or_default()); Cmd::Camera(on.then(|| call::camera::Want { id, size: size.split_once('x').map_or((0, 0), |(w, h)| (w.parse().unwrap_or(0), h.parse().unwrap_or(0))), fps: fps.parse().unwrap_or(0), encoder, again: false })) }
             "sendfile" => { let (w, f) = (n(), n()); Cmd::SendFile(std::fs::read(f).unwrap_or_default(), w == "screen", n().parse().unwrap_or(30.0)) }
             "mute" => Cmd::Mute(n() == "1", n() == "1"),

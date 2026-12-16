@@ -11,7 +11,7 @@ impl Encoder {
     /// For one voice.
     pub fn new() -> Option<Encoder> { Encoder::of(1, o::OPUS_APPLICATION_VOIP) }
     /// For whatever a computer's playing, in stereo.
-    pub fn stereo() -> Option<Encoder> { Encoder::of(2, o::OPUS_APPLICATION_AUDIO) }
+    pub fn stereo() -> Option<Encoder> { let e = Encoder::of(2, o::OPUS_APPLICATION_AUDIO)?; unsafe { o::opus_encoder_ctl!(e.0, o::OPUS_SET_BITRATE_REQUEST, 128000) }; Some(e) }
     fn of(channels: i32, what: i32) -> Option<Encoder> {
         let mut e = 0;
         let p = unsafe { o::opus_encoder_create(48000, channels, what, &mut e) };

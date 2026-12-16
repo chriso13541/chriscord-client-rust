@@ -27,6 +27,14 @@ pub struct Stage {
     /** Where each is, what of it shows and what's behind it: to draw only it again. */ pub spots: Vec<(String, Kind, Rect, Rect, Vec<u32>)>, fresh: HashSet<String>,
     clicked: Option<(String, Instant)>, moved: Option<Instant>, most: (i64, i64), top: f64,
 }
+impl Stage {
+    /// Whether this is a second click on the same thing, quickly.
+    pub fn twice(&mut self, what: &str) -> bool {
+        let t = self.clicked.take().is_some_and(|c| c.0 == what && c.1.elapsed() < Duration::from_millis(400));
+        if !t { self.clicked = Some((what.into(), Instant::now())); }
+        t
+    }
+}
 fn of(id: &str) -> video::Of { id.strip_prefix('>').map_or((id.into(), false), |u| (u.into(), true)) }
 
 /// The columns that make `n` 16:9 tiles biggest in `w`×`h`, and how wide that makes them.
@@ -59,6 +67,7 @@ impl App {
         let who: Vec<&String> = self.voice.get(&c.board).into_iter().flatten().collect();
         let t = |id: String, u: &String, kind| Tile { id, user: u.clone(), kind };
         let mut v: Vec<Tile> = who.iter().filter(|u| **u != &self.me && self.calls.screens.contains(**u)).map(|u| t(format!(">{u}"), u, Kind::Screen)).collect();
+        if self.sharing() && who.contains(&&self.me) { v.insert(0, t(format!(">{}", self.me), &self.me, Kind::Screen)); }
         let only = self.prefs.b("streams_only") && !v.is_empty();
         if !only { for u in who { let cam = if *u == self.me { matches!(self.x.cam.now, camera::Cam::On(_)) } else { self.calls.cameras.contains(u) }; if cam || self.x.stage.view { v.push(t(u.clone(), u, if cam { Kind::Camera } else { Kind::Face })); } } }
         v
@@ -83,10 +92,13 @@ impl App {
     pub fn stage_over(&mut self) {
         self.stage_full(None);
         self.camera_over();
+        self.share_over();
         let s = std::mem::take(&mut self.x.stage);
         self.x.stage.folded = s.folded;
         for (of, _) in video::all() { if !of.0.is_empty() { video::forget(&of); } }
     }
+    /// Nothing more will come for one.
+    pub fn stage_gone(&mut self, id: &str) { self.x.stage.pics.remove(id); video::show(&of(id)).room(0, 0); video::forget(&of(id)); }
     /// Your camera's off: its tile goes, or goes back to being your picture.
     pub fn stage_own_gone(&mut self) {
         let me = self.me.clone();
@@ -229,7 +241,8 @@ impl App {
 
     fn tile(&mut self, t: &Tile, a: Rect, full: bool) {
         let (q, k) = (if full { 0.0 } else { 8.0 }, self.scale());
-        let watched = t.kind != Kind::Screen || self.x.stage.watch.contains(&t.user);
+        let mine = t.kind == Kind::Screen && t.user == self.me;
+        let watched = mine || t.kind != Kind::Screen || self.x.stage.watch.contains(&t.user);
         let hot = self.hot(a);
         let still = full && self.x.stage.moved.is_none_or(|m| m.elapsed() > Duration::from_millis(2500));
         if full && !still { self.tick_in(2510); }
@@ -237,7 +250,7 @@ impl App {
         self.g.rect(a, 0x000000ff);
         if !full || !still { self.hit(a, Act::Do("tile", t.id.clone()), if full { Cursor::Arrow } else { Cursor::Hand }, ""); } else { self.hit(a, Act::Do("tile", t.id.clone()), Cursor::Hidden, ""); }
         if t.kind == Kind::Face {
-            let c = self.profiles.get(&t.user).and_then(|p| p.tint);
+            let c = self.profile(&t.user).tint; // (their card's colour: asked for if it isn't known yet)
             self.g.rect(a, c.unwrap_or(avatar_colour(&t.user)));
             self.g.rect(a, if c.is_some() { 0x0000001a } else { 0x00000047 });
             let s = (a.h * 0.42).round();
@@ -250,6 +263,8 @@ impl App {
             if a.h > 76.0 { let n = format!("{} is sharing their screen", self.display(&t.user)); let l = self.g.layout(&n, st(13.6, 600).max(a.w - 24.0), &[]); self.g.draw(&l, cx - l.w / 2.0, cy - if small { 26.0 } else { 14.0 }, 0xffffffd9); }
             let b = r(cx - 60.0, cy + if small { -2.0 } else { 12.0 }, 120.0, 30.0);
             self.button("Watch Stream", b, 12.8, accent(), WHITE, Act::Do("tile-watch", t.user.clone()));
+        } else if mine && !self.x.share.look {
+            video::show(&of(&t.id)).room(0, 0);
         } else if t.user == self.me && t.kind == Kind::Camera && self.own("audio", "selfView", 1) == 0 {
             video::show(&of(&t.id)).room(0, 0);
             let (cx, cy) = a.mid();
@@ -271,9 +286,10 @@ impl App {
                     if (z - 1.0).abs() < 0.004 { self.g.image(i, r(b.x, b.y, i.w / k, i.h / k), 0.0, 1.0); } else { self.g.quick(i, b, 0.0, 1.0); }
                 }
             }
-            if t.kind == Kind::Screen { self.window_note(&t.user, a); }
+            if t.kind == Kind::Screen && !mine { self.window_note(&t.user, a); }
         }
-        if t.kind != Kind::Face && watched && a.w > 180.0 && self.own("audio", "videoStats", 0) != 0 { self.tile_stats(t, a); }
+        if t.kind != Kind::Face && watched && a.w > 180.0 && (!mine || self.x.share.look) && self.own("audio", "videoStats", 0) != 0 { self.tile_stats(t, a); }
+        if mine { self.share_tile(a); }
         // Whose it is.
         let chip = !still;
         if chip {
@@ -291,7 +307,7 @@ impl App {
             if t.kind == Kind::Screen { let b = r(x + 2.0, c.y + 5.0, 30.0, 14.0); self.g.round(b, 3.0, LIVE); self.g.centre("LIVE", b, st(9.9, 800).spacing(0.3), WHITE); }
             for (i, col) in flags { self.g.icon(i, x, c.y + 4.5, 15.0, col); x += 18.0; }
         }
-        if t.kind != Kind::Face && watched && (hot && !full || full && !still) { self.tile_tools(t, a, full); }
+        if !mine && t.kind != Kind::Face && watched && (hot && !full || full && !still) { self.tile_tools(t, a, full); }
         let talking = t.kind != Kind::Screen && self.talking.get(&t.user).is_some_and(|s| s.0);
         if !full { self.g.pop(); if talking { self.g.border(a, q, 2.0, GREEN); } }
     }
@@ -300,7 +316,7 @@ impl App {
         if s.is_empty() { return; }
         let v: Vec<_> = s.lines().map(|l| self.g.layout(l, st(11.0, 500).max(a.w - 30.0), &[])).collect();
         let w = v.iter().fold(0.0, |m: f64, l| m.max(l.w));
-        let b = r(a.right() - w - 22.0, a.y + 6.0, w + 16.0, v.len() as f64 * 15.0 + 10.0);
+        let b = r(a.right() - w - 22.0, a.y + if t.kind == Kind::Screen && t.user == self.me { 40.0 } else { 6.0 }, w + 16.0, v.len() as f64 * 15.0 + 10.0);
         self.g.round(b, 5.0, 0x000000b8);
         for (i, l) in v.iter().enumerate() { self.g.draw(l, b.x + 8.0, b.y + 5.0 + i as f64 * 15.0, 0xccffeeff); }
     }
@@ -383,10 +399,10 @@ impl App {
         match what {
             "tile" => {
                 // Twice quickly: fullscreen (and the first click undone).
-                let twice = self.x.stage.clicked.take().is_some_and(|c| c.0 == arg && c.1.elapsed() < Duration::from_millis(400));
+                let twice = self.x.stage.twice(arg);
                 let real = self.stage_tiles().iter().any(|t| t.id == arg && (t.kind == Kind::Camera || t.kind == Kind::Screen && self.x.stage.watch.contains(&t.user)));
                 if self.x.stage.full.is_none() { let beside = self.mods.ctrl; self.stage_focus(arg, beside); }
-                if twice { if real { let on = self.x.stage.full.is_none(); self.stage_full(on.then(|| arg.into())); } } else { self.x.stage.clicked = Some((arg.into(), Instant::now())); }
+                if twice { if real { let on = self.x.stage.full.is_none(); self.stage_full(on.then(|| arg.into())); } }
             }
             "tile-beside" => self.stage_focus(arg, true),
             "tile-big" => self.stage_focus(arg, false),

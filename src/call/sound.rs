@@ -15,7 +15,10 @@ use std::time::Duration;
 
 /// What's done with a frame from the microphone, or makes one (left and
 /// right side by side) for the speakers.
-pub enum Use { Hear(Box<dyn FnMut(&mut [i16; FRAME]) + Send>), Play(Box<dyn FnMut() -> [i16; FRAME * 2] + Send>) }
+pub enum Use { Hear(Box<dyn FnMut(&mut [i16; FRAME]) + Send>), Play(Box<dyn FnMut() -> [i16; FRAME * 2] + Send>), /** What the computer's playing, left and right (Linux). */ #[cfg_attr(not(target_os = "linux"), allow(dead_code))] Tap(Box<dyn FnMut(&[i16; FRAME * 2]) + Send>) }
+/// Whether there's a sound server.
+#[cfg(target_os = "linux")]
+pub fn there() -> bool { pulseaudio::socket_path_from_env().is_some() }
 
 pub struct Stream { stop: Arc<AtomicBool>, thread: Option<std::thread::JoinHandle<()>>, #[cfg(target_os = "linux")] sock: Arc<std::sync::Mutex<Option<std::os::unix::net::UnixStream>>> }
 
@@ -30,7 +33,7 @@ impl Stream {
         #[cfg(target_os = "linux")]
         let k = sock.clone();
         let thread = std::thread::Builder::new().name("sound".into()).spawn(move || {
-            let kind = if matches!(what, Use::Hear(_)) { "microphone" } else { "speakers" };
+            let kind = match what { Use::Hear(_) => "microphone", Use::Play(_) => "speakers", Use::Tap(_) => "shared sound" };
             let (mut fall, mut said) = (false, String::new());
             while !s.load(Relaxed) {
                 let dev = if fall { "" } else { &want };
@@ -107,6 +110,26 @@ mod pulse {
                     q.drain(..n);
                 }
             }
+            Use::Tap(f) => {
+                let mut props = props;
+                props.set(Prop::MediaName, c"Screen share sound");
+                p::write_command_message(s.get_mut(), 2, &C::CreateRecordStream(p::RecordStreamParams {
+                    sample_spec: spec(2), channel_map: p::ChannelMap::stereo(), source_name: Some(c"@DEFAULT_MONITOR@".to_owned()), props, flags,
+                    buffer_attr: p::stream::BufferAttr { fragment_size: STEREO as u32, ..Default::default() }, ..Default::default()
+                }), v)?;
+                p::read_reply_message::<p::CreateRecordStreamReply>(&mut s, v)?;
+                let mut q: Vec<u8> = vec![];
+                loop {
+                    let d = p::read_descriptor(&mut s)?;
+                    let mut b = vec![0; d.length as usize];
+                    s.read_exact(&mut b)?;
+                    if d.channel == u32::MAX { broken(&p::Command::read_tag_prefixed(&mut std::io::Cursor::new(b), v)?.1)?; continue; }
+                    q.extend(b);
+                    let n = q.len() / STEREO * STEREO;
+                    for c in q[..n].chunks_exact(STEREO) { f(&std::array::from_fn(|i| i16::from_le_bytes([c[2 * i], c[2 * i + 1]]))); }
+                    q.drain(..n);
+                }
+            }
             Use::Play(f) => {
                 p::write_command_message(s.get_mut(), 2, &C::CreatePlaybackStream(p::PlaybackStreamParams {
                     sample_spec: spec(2), channel_map: p::ChannelMap::stereo(), sink_name: name(dev, p::DEFAULT_SINK), props, flags,
@@ -180,6 +203,7 @@ mod system {
             (ticks % 100 == 0 && moved()).then_some(Ok(()))
         };
         match what {
+            Use::Tap(_) => Err("not on this system".into()),
             Use::Hear(f) => {
                 let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(64);
                 let s = d.build_input_stream_raw(cfg.into(), fmt, move |d: &Data, _: &_| { let _ = tx.try_send(read(d)); }, err, None).map_err(|e| e.to_string())?;

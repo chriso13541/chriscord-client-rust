@@ -102,6 +102,7 @@ impl App {
     /// What someone's up to, for their card.
     fn doing(&self, u: &str, p: &Person) -> Option<(&'static str, &'static str, String, String)> {
         let call = self.voice.iter().find(|v| v.1.iter().any(|x| x == u)).map(|v| self.rooms.iter().flat_map(|r| &r.boards).find(|b| b.id == *v.0).map_or("A voice channel".into(), |b| b.name.clone()));
+        if call.is_some() && self.calls.screens.contains(u) { return Some(("screen_share", "Sharing", if p.sharing.is_empty() { "Their screen".into() } else { p.sharing.clone() }, call.unwrap_or_default())); }
         if !p.game.is_empty() && p.online {
             let long = util::parse_time(&p.since).map(|t| (util::now() - t).max(0) / 60).map_or(String::new(), |m| match m { 0 => "Just started".into(), 1 => "For 1 minute".into(), m if m < 60 => format!("For {m} minutes"), m => format!("For {} hour{}{}", m / 60, if m / 60 == 1 { "" } else { "s" }, if m % 60 > 0 { format!(" {} min", m % 60) } else { String::new() }) });
             return Some(("sports_esports", "Playing", p.game.clone(), long));

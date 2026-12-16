@@ -122,6 +122,8 @@ pub enum Cmd {
     Mute(bool, bool),
     /// Your camera, on (with these settings) or off; and only for you to see, in settings.
     Camera(Option<crate::call::camera::Want>), CameraLook(Option<crate::call::camera::Want>), CameraLooked(u64, crate::call::camera::State),
+    /// Share your screen or a window, or stop; and its sound, on or off.
+    Share(Option<crate::share::Want>), ShareSound(bool),
     Devices(String, String),
     MicTest(bool),
     /// The signed member list: look again, or do something about it
@@ -166,6 +168,8 @@ pub enum Ev {
     Frame,
     /// Your camera's on, or off (and why, if it wasn't you); and the one in settings.
     Camera(crate::call::camera::State), CameraLook(crate::call::camera::State),
+    /// How sharing your screen goes, and who's watching it.
+    Share(crate::share::State), Viewers(Vec<String>),
     Mute(bool, bool),
     Speaking(String, bool),
     Moved { by: String, to: String },
@@ -256,7 +260,7 @@ pub struct Msg {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Person { pub user: String, pub nick: String, /** The nickname set on this server, if any. */ pub server_nick: String, pub online: bool, pub idle: bool, pub mobile: bool, /** What they're doing: custom status (and its emoji), or the game. */ pub line: String, pub emoji: String, pub game: String, pub since: String, pub bot: bool }
+pub struct Person { /** The window they're sharing in a call, if they say. */ pub sharing: String, pub user: String, pub nick: String, /** The nickname set on this server, if any. */ pub server_nick: String, pub online: bool, pub idle: bool, pub mobile: bool, /** What they're doing: custom status (and its emoji), or the game. */ pub line: String, pub emoji: String, pub game: String, pub since: String, pub bot: bool }
 #[derive(Clone, Debug, Default)]
 pub struct People { pub list: Vec<Person>, pub owner: String }
 
@@ -281,7 +285,7 @@ enum ListState { Loading, None, Active, Replaced }
 struct List { state: ListState, problem: String, r: Option<Roster>, entries: Vec<Entry>, last: i64, pin: Json, forks: HashSet<String>, fetch_bad: bool, proposals: Vec<roster::Proposal> }
 
 #[derive(Default, Clone)]
-struct Device { status: String, game: String, since: String, custom: String, emoji: String, custom_at: String, call: bool, mobile: bool }
+struct Device { status: String, game: String, since: String, custom: String, emoji: String, custom_at: String, call: bool, mobile: bool, sharing: String }
 
 struct Live {
     no: u64,
@@ -344,6 +348,8 @@ pub struct Core {
     presence: String,
     /// What you're playing, and since when.
     game: (String, String),
+    /// The window you're sharing, for your status.
+    sharing: String,
     next_no: u64,
     /// Someone's looking at how quickly the server answers.
     watched: bool,
@@ -392,7 +398,7 @@ fn invite_links() {
 
 pub fn start(ui: Box<dyn Fn(Ev) + Send>) -> Sender<Cmd> {
     let (tx, rx) = channel();
-    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), next_no: 0, watched: false, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new(), voice: Default::default(), away: None, behind: false };
+    let mut core = Core { rx, tx: tx.clone(), ui, id: None, pins: Pins::load(), live: None, presence: "online".into(), game: Default::default(), sharing: String::new(), next_no: 0, watched: false, queue: VecDeque::new(), sync_at: None, syncing: false, changed: HashSet::new(), voice: Default::default(), away: None, behind: false };
     std::thread::Builder::new().name("core".into()).spawn(move || core.run()).expect("no thread");
     tx
 }
@@ -402,7 +408,7 @@ const BROKEN: &str = "🔒 This message couldn’t be decrypted";
 const NO_KEY: &str = "couldn't encrypt the message: ";
 
 impl Core {
-    fn ui(&self, e: Ev) { if !self.behind || matches!(e, Ev::Call(_) | Ev::Camera(_) | Ev::Mute(..) | Ev::Sound(_) | Ev::Toast(_) | Ev::Moved { .. }) { (self.ui)(e) } }
+    fn ui(&self, e: Ev) { if !self.behind || matches!(e, Ev::Call(_) | Ev::Camera(_) | Ev::Share(_) | Ev::Viewers(_) | Ev::Mute(..) | Ev::Sound(_) | Ev::Toast(_) | Ev::Moved { .. }) { (self.ui)(e) } }
     fn accounts(&self) { self.ui(Ev::Accounts { list: account::list(), active: account::active() }) }
 
     // ── Two servers ──────────────────────────────────────────────────────────
@@ -574,6 +580,8 @@ impl Core {
             Cmd::SendFile(f, screen, fps) => { if let Some(c) = self.voice.call() { c.send_file(f, screen, fps); } }
             Cmd::WatchScreen { who, on, most } => self.on_call(|s| s.watch_screen(&who, on, most)),
             Cmd::Camera(w) => self.on_call(|s| s.camera(w)),
+            Cmd::Share(w) => self.on_call(|s| s.share(w)),
+            Cmd::ShareSound(on) => self.on_call(|s| s.share_sound(on)),
             Cmd::CameraLook(w) => self.camera_look(w),
             Cmd::CameraLooked(n, s) => self.camera_looked(n, s),
             Cmd::Mute(m, d) => self.on_call(|s| s.mute(m, d)),
@@ -1429,7 +1437,7 @@ impl Core {
         let me = self.live.as_ref().unwrap().me.clone();
         let mut t = jobj! { "s": &self.presence };
         if !self.game.0.is_empty() { t.set("g", &self.game.0).set("t", &self.game.1); }
-        if self.in_call() { t.set("v", true); }
+        if self.in_call() { t.set("v", true); if !self.sharing.is_empty() { t.set("w", clean(&self.sharing)); } }
         // A status you've set (in the Go client, for now) goes out from here too.
         let cs = prefs::window().get("custom_status").clone();
         if cs.get("expires").opt_str().filter(|e| !e.is_empty()).and_then(parse_time).is_none_or(|e| e > util::now()) { for (k, n) in [("c", "text"), ("e", "emoji"), ("k", "set_at")] { if !cs.get(n).str().is_empty() { t.set(k, cs.s(n)); } } }
@@ -1442,7 +1450,7 @@ impl Core {
         let o = self.open(PRESENCE, user, "", blob);
         let d = Json::parse(&o.text).filter(|_| o.state == State::Ok).map(|p| Device {
             status: match p.get("s").str() { s @ ("idle" | "invisible") => s, _ => "online" }.into(),
-            game: clean(p.get("g").str()), since: p.s("t"), custom: clean(p.get("c").str()), emoji: clean(p.get("e").str()), custom_at: p.s("k"), call: p.b("v"), mobile: p.b("m"),
+            game: clean(p.get("g").str()), since: p.s("t"), custom: clean(p.get("c").str()), emoji: clean(p.get("e").str()), custom_at: p.s("k"), call: p.b("v"), sharing: clean(p.get("w").str()), mobile: p.b("m"),
         });
         let slot = self.live.as_mut().unwrap().devices.entry(user.into()).or_default().entry(device.into()).or_default();
         slot.0 = blob.into();
@@ -1663,6 +1671,7 @@ fn merge(ds: &[&Device], p: &mut Person) {
     let best = ds.iter().max_by_key(|d| (!d.game.is_empty() as u8 * 2 + d.call as u8, std::cmp::Reverse(d.since.clone()))).unwrap();
     let custom = ds.iter().filter(|d| !d.custom.is_empty() || !d.emoji.is_empty()).max_by(|a, b| a.custom_at.cmp(&b.custom_at));
     (p.game, p.since) = (best.game.clone(), best.since.clone());
+    p.sharing = ds.iter().map(|d| &d.sharing).find(|s| !s.is_empty()).cloned().unwrap_or_default();
     p.line = match custom { Some(c) => { p.emoji = c.emoji.clone(); format!("{} {}", c.emoji, c.custom).trim().into() } None => activity(&best.game) };
 }
 

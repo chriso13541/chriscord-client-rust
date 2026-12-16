@@ -11,7 +11,7 @@ so your accounts, servers and everything remembered about people's keys are ther
 It's a separate program from the Go client: its own name (`chriscord-rust`), icon, window
 and start-up entry, and a small RUST by the logo so you can tell which one you're in.
 
-**Text chat, voice calls, cameras and watching people's screens are in; sharing your own isn't yet.**
+**Text chat, voice calls, cameras and screen sharing are in.**
 [docs/PARITY.md](docs/PARITY.md) lists what's in and what isn't.
 
 It draws with the processor, so it needs no graphics card or driver, and it draws the same
@@ -77,6 +77,8 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
                      RNNoise), sound.rs (microphone and speakers), frames.rs (packets into
                      pictures), video.rs (cameras and screens: opening and decoding them),
                      camera.rs (yours)
+    src/share/       sharing your screen: linux.rs, portal.rs (Wayland), windows.rs, echo.rs (leaving
+                     the call out of its sound); capture/ has the C they use
     src/lanes.rs     encrypted connections to plugins
     src/search.rs    reading a search, and matching messages to it; preview.rs: link previews
     src/bots.rs      making bots; games.rs: "Playing …"
@@ -87,7 +89,7 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
                      status, the picture viewer), menu.rs, settings.rs, motion.rs (fades and movement),
                      moving.rs (GIFs), list.rs (the member list and invites),
                      calls.rs (the call bar and who's talking), stage.rs (cameras and
-                     screens), camera.rs (yours, and its settings), keys.rs (keybinds)
+                     screens), share.rs (sharing yours), camera.rs (yours, and its settings), keys.rs (keybinds)
     vendor/str0m/    str0m with one number changed; its README says why
 
 `call/crypt.rs`, `roster.rs`, `e2ee.rs`, `pins.rs`, `cloud.rs`, `lanes.rs`, `remember.rs` and `bots.rs` have to stay in step with the Go

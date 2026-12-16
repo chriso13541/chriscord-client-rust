@@ -11,6 +11,7 @@ pub mod sound;
 pub mod video;
 
 use crate::log;
+use crate::share::{self, Share};
 use audio::{Mic, Mixer};
 use codec::{Encoder, FRAME};
 use crypt::Crypt;
@@ -18,18 +19,18 @@ use sound::{Stream, Use};
 use std::sync::{Arc, Mutex};
 
 /// What the sound threads tell the rest of the app.
-pub enum Ev { Up, Down, Candidate { candidate: String, mid: String }, /** You started or stopped talking. */ Talking(bool), /** A camera or screen can't be shown till there's a whole picture of it. */ Key(String, bool), /** There's a new picture of someone. */ Picture, /** Your camera (that time it was turned on) is on, or has stopped by itself. */ Camera(u64, camera::State) }
+pub enum Ev { Up, Down, Candidate { candidate: String, mid: String }, /** You started or stopped talking. */ Talking(bool), /** A camera or screen can't be shown till there's a whole picture of it. */ Key(String, bool), /** There's a new picture of someone. */ Picture, /** Your camera (that time it was turned on) is on, or has stopped by itself. */ Camera(u64, camera::State), /** The same of what you're sharing. */ Share(u64, share::State) }
 type On = Arc<dyn Fn(Ev) + Send + Sync>;
 
 /// The parts that go on through a reconnect.
 pub struct Call {
     pub crypt: Arc<Mutex<Crypt>>, pub mixer: Arc<Mutex<Mixer>>, net: Arc<Mutex<Option<Arc<rtc::Net>>>>,
     mic: Option<Stream>, speakers: Option<Stream>, devices: (String, String), on: On,
-    camera: Option<camera::Camera>, pub camera_no: u64,
+    camera: Option<camera::Camera>, pub camera_no: u64, /** What you're sharing (and which time that is). */ share: Arc<Mutex<Option<Share>>>, pub share_no: u64,
 }
 impl Call {
     pub fn new(crypt: Crypt, on: On) -> Call {
-        Call { crypt: Arc::new(Mutex::new(crypt)), mixer: Default::default(), net: Default::default(), mic: None, speakers: None, devices: Default::default(), on, camera: None, camera_no: 0 }
+        Call { crypt: Arc::new(Mutex::new(crypt)), mixer: Default::default(), net: Default::default(), mic: None, speakers: None, devices: Default::default(), on, camera: None, camera_no: 0, share: Default::default(), share_no: 0 }
     }
     /// The microphone and speakers to use; ones already in use are left be.
     pub fn devices(&mut self, mic: &str, speakers: &str) {
@@ -51,7 +52,7 @@ impl Call {
         if self.speakers.is_none() || self.devices.1 != speakers {
             self.speakers = None;
             let mix = self.mixer.clone();
-            self.speakers = Some(Stream::open(speakers, Use::Play(Box::new(move || mix.lock().unwrap().next()))));
+            self.speakers = Some(Stream::open(speakers, Use::Play(Box::new(move || { let f = mix.lock().unwrap().next(); share::played(&f); f }))));
         }
         self.devices = (mic.into(), speakers.into());
     }
@@ -59,7 +60,7 @@ impl Call {
     pub fn connect(&self, server: Vec<std::net::IpAddr>, others: usize) -> Result<String, String> {
         self.disconnect();
         let (crypt, mixer, on) = (self.crypt.clone(), self.mixer.clone(), self.on.clone());
-        let (a, b) = (on.clone(), on.clone());
+        let (a, b, shared) = (on.clone(), on.clone(), self.share.clone());
         let streams = video::Streams::new(crypt.clone(), Arc::new(move |of: &video::Of| a(Ev::Key(of.0.clone(), of.1))), Arc::new(move || b(Ev::Picture)));
         let (n, offer) = rtc::Net::new(server, others, Box::new(move |e| match e {
             rtc::Ev::Up => on(Ev::Up),
@@ -68,6 +69,7 @@ impl Call {
             rtc::Ev::Sound(who, seq, data) => { let p = crypt.lock().unwrap().open(&who, crypt::AUDIO, &data); if let Some(p) = p { mixer.lock().unwrap().packet(&who, seq, &p); } }
             rtc::Ev::Screen(who, seq, at, data) => { let p = crypt.lock().unwrap().open(&who, crypt::AUDIO, &data); if let Some(p) = p { mixer.lock().unwrap().screen(&who, seq, at, &p); } }
             rtc::Ev::Picture(who, screen, f) => streams.push((who, screen), f),
+            rtc::Ev::Whole(line) => if let Some(s) = &*shared.lock().unwrap() { s.key(line == 3); },
         }))?;
         *self.net.lock().unwrap() = Some(n);
         *self.mixer.lock().unwrap() = Mixer::default(); // (packets are numbered afresh)
@@ -81,8 +83,20 @@ impl Call {
         w.again = was;
         let (net, crypt, on, wake, no) = (self.net.clone(), self.crypt.clone(), self.on.clone(), self.on.clone(), self.camera_no);
         let send = move |at: f64, f: &[u8]| { let Some(n) = net.lock().unwrap().clone() else { return }; let p = crypt.lock().unwrap().seal(crypt::H264, f); n.send_share(0, at, p); };
-        self.camera = Some(camera::Camera::start(w, video::Own::new(who, Arc::new(move || wake(Ev::Picture))), Box::new(send), Box::new(move |s| on(Ev::Camera(no, s)))));
+        self.camera = Some(camera::Camera::start(w, video::Own::new(who, false, Arc::new(move || wake(Ev::Picture))), Box::new(send), Box::new(move |s| on(Ev::Camera(no, s)))));
     }
+    /// Starts sharing (in place of what's being shared), or stops. `who`: you.
+    pub fn share(&mut self, w: Option<share::Want>, who: &str) {
+        let was = self.share.lock().unwrap().take();
+        drop(was); // (stopped before another starts)
+        self.share_no += 1;
+        let Some(w) = w else { return };
+        let (net, crypt, on, wake, no) = (self.net.clone(), self.crypt.clone(), self.on.clone(), self.on.clone(), self.share_no);
+        let send = move |line: usize, at: f64, f: &[u8]| { let Some(n) = net.lock().unwrap().clone() else { return }; let p = crypt.lock().unwrap().seal(if line == 2 { crypt::AUDIO } else { crypt::H264 }, f); n.send_share(line, at, p); };
+        *self.share.lock().unwrap() = Some(Share::start(w, video::Own::new(who, true, Arc::new(move || wake(Ev::Picture))), Arc::new(send), Arc::new(move |s| on(Ev::Share(no, s)))));
+    }
+    pub fn sharing(&self) -> bool { self.share.lock().unwrap().is_some() }
+    pub fn shared(&self, f: impl FnOnce(&Share)) { if let Some(s) = &*self.share.lock().unwrap() { f(s); } }
     /// Sends a raw H.264 file over and over as your camera or screen, the
     /// latter with a beep at each whole second (for the checks: `--cli`).
     pub fn send_file(&self, f: Vec<u8>, screen: bool, fps: f64) {
@@ -112,4 +126,4 @@ impl Call {
     pub fn net(&self) -> Option<Arc<rtc::Net>> { self.net.lock().unwrap().clone() }
     pub fn disconnect(&self) { let n = self.net.lock().unwrap().take(); if let Some(n) = n { n.close(); } }
 }
-impl Drop for Call { fn drop(&mut self) { self.camera = None; self.mic = None; self.speakers = None; self.disconnect(); } }
+impl Drop for Call { fn drop(&mut self) { self.camera = None; let s = self.share.lock().unwrap().take(); drop(s); self.mic = None; self.speakers = None; self.disconnect(); } }

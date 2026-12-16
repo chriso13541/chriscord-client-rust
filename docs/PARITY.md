@@ -56,6 +56,10 @@
 - Your own camera: which one, its size, rate and encoder, with a preview and what each computer can
   do; seen as in a mirror; a button, a keybind and sounds; figures on the tiles if you want them.
   Changing a setting goes over to it at once. It stays on through a dropped connection
+- Sharing your screen or one window, with its sound: a picker with thumbnails, size and rate, changed
+  or swapped while it goes on; a smaller second version for whoever wants less; who's watching; a
+  preview; a warning when a shared window is behind others or minimised. Nobody hears themselves back.
+  It stays on through a dropped connection
 - Staying in a call while another server's on screen (or the server list): its connection is kept,
   the bar says where the call is and goes back to it, and what was said there meanwhile is kept
 - The signed member list: setting one up, approving, proposing and turning down changes, where the
@@ -69,7 +73,6 @@
 
 ## Not yet
 
-- **Sharing your screen.** Its settings are there and saved
 - In the server's card: server settings, managing bots, and checking its version against the official ones
 - Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one
@@ -83,9 +86,8 @@ For those, use the Go client; it's the same account and the same folder.
 
 ## Order that makes sense
 
-1. Sharing your screen: the Go client's ways of capturing, and its smaller second picture. What's
-   sent goes the way the camera's does (`call/camera.rs`), with a line for the sound as well.
-2. Server settings, roles and emoji, so a server can be run from here entirely.
+1. Server settings, roles and emoji, so a server can be run from here entirely.
+2. The updater and the tray.
 
 ## Why it draws by itself, and not with GPUI
 
@@ -178,6 +180,25 @@ keyframe, so there's one every two seconds: that's the longest someone waits for
 
 On two cores without a graphics card, a 1280 × 720 camera at 30 takes about 29 % of one for both
 FFmpegs and 26 % for the app with its tile showing.
+
+## How your screen's shared
+
+`src/share/` is the Go client's way of it, with its C as it is (`capture/`). FFmpeg takes the picture
+and encodes it, like the camera's:
+
+- Windows: `ddagrab` for a screen and `gfxcapture` for a window. Where those don't work, GDI, with the
+  pictures handed to FFmpeg through a pipe
+- Linux on X11: `x11grab`
+- Linux on Wayland: the desktop's own dialog (the ScreenCast portal), read from PipeWire, through a pipe
+
+The smaller version is a second FFmpeg that only runs while someone wants it. The sound is everything
+the computer plays but this app: on Windows by leaving the app's process out, on Linux by taking the
+call's own sound back out of it (`echo.rs`). When the screen's taken away for a moment (a game going full
+screen, a new resolution) it starts again by itself, and a minimised window on X11, which can't be
+read, is waited for.
+
+On two cores without a graphics card, a 1080p60 screen takes about 8 % of one for the app and 90 % for
+FFmpeg with x264; 480p30 takes 7 and 21. A graphics card that can encode takes over the second part.
 
 ## Keeping it looking the same
 

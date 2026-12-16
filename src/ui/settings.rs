@@ -929,7 +929,6 @@ impl App {
             let a = ACTIONS.iter().find(|a| a.0 == b.s("action")).copied().unwrap_or(("", "Unknown", ""));
             let mut notes = vec![];
             if !a.2.is_empty() { notes.push((a.2.to_string(), muted())); }
-            if a.0 == "toggle_screen_share" { notes.push(("Sharing your screen isn’t in this client yet.".into(), YELLOW)); }
             if !b.s("key").is_empty() && !super::keys::works(b.get("key").str()) { notes.push(("This key can’t be noticed on this computer.".into(), YELLOW)); }
             if a.0 == "push_to_talk" && self.own("audio", "ptt", 0) == 0 { notes.push(("Input Mode is Voice Activity right now, so this does nothing until you switch to Push to Talk.".into(), YELLOW)); }
             let key = b.s("key");
@@ -993,7 +992,6 @@ impl App {
 
     fn page_share(&mut self, p: &mut Pen) {
         self.h2(p, "Screen Sharing");
-        self.later(p, "You can watch other people’s screens; sharing yours isn’t in this client yet. Settings for it are saved for then.");
         self.g.text("Sharing your screen", p.x, p.y, st(16.0, 700), strong());
         p.y += 32.0;
         let on = self.own("share", "resume", 1) != 0;

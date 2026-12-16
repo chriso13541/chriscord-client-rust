@@ -15,6 +15,10 @@ chriscord-client-rust includes:
   RNNoise (rnnoise/) — Jean-Marc Valin, Xiph.Org and others, BSD 3-clause, see
   rnnoise/COPYING. The C source and trained model, as in the Go client.
 
+  PipeWire and SPA headers (capture/include/) — Wim Taymans and others, MIT, see
+  licenses/pipewire-LICENSE.txt.
+  Version 1.0.5, only to build with: the library itself is the system's.
+
 It's built with Rust crates, each under its own licence (MIT, Apache 2.0, BSD,
 ISC, Zlib and the like): Cargo.lock names every one and its version, and
 `cargo about` or `cargo license` lists their texts. The main ones are aws-lc-rs,
@@ -23,4 +27,4 @@ zeno, image, fast_image_resize, arboard, zip, time, str0m (WebRTC)
 and unsafe-libopus (Opus, BSD); zbus, pulseaudio and x11rb on Linux; rfd and
 cpal on Windows and macOS.
 
-It uses, if they're there and without including them: GTK 3, Enchant, ffmpeg.
+It uses, if they're there and without including them: GTK 3, Enchant, PipeWire, ffmpeg.

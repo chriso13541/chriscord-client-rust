@@ -77,6 +77,7 @@ impl App {
         if let Some(Act::Profile(u)) = spot { let v = self.member_menu(&u); return self.show_menu(v, m); }
         let items = over.iter().find_map(|a| match a {
             Act::Focus(b) => Some(self.box_menu(*b)),
+            Act::Do(w, _) if w.starts_with("share") => Some(self.share_menu()),
             Act::Do(w, id) if w.starts_with("tile") => Some(self.stage_menu(Some(&if matches!(*w, "tile-watch" | "tile-unwatch" | "tile-hush") { format!(">{id}") } else { id.clone() }))),
             Act::Do(w, _) if w.starts_with("stage") => Some(self.stage_menu(None)),
             Act::Voice(u) => if *u == self.me { self.toast("Your own volume is under Settings › Voice & Video › Input Volume"); Some(vec![]) } else { Some(self.voice_menu(u)) },

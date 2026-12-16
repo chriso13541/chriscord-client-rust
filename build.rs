@@ -2,6 +2,7 @@
 //! from its own C source.
 fn main() {
     ffmpeg();
+    capture();
     println!("cargo:rerun-if-changed=rnnoise");
     let c = ["celt_lpc", "denoise", "kiss_fft", "nnet", "nnet_default", "parse_lpcnet_weights", "pitch", "rnn", "rnnoise_data", "rnnoise_tables"];
     // (It's part of what's heard every 10 ms: never unoptimised.)
@@ -13,6 +14,21 @@ fn main() {
         if std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "x86_64") { b.define("OPUS_X86_MAY_HAVE_SSE2", None); }
     }
     b.files(c.map(|f| format!("rnnoise/{f}.c"))).include("rnnoise").define("RNNOISE_BUILD", None).opt_level(2).warnings(false).compile("rnnoise");
+}
+
+/// What capturing a screen needs that isn't FFmpeg's: the Go client's own C.
+/// (PipeWire's headers are in capture/include, and it's opened when it's used:
+/// nothing to install for building, or for running without Wayland.)
+fn capture() {
+    println!("cargo:rerun-if-changed=capture");
+    match std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default().as_str() {
+        "windows" => {
+            cc::Build::new().files(["screen_gdi_windows", "screen_dxgi_windows", "sysaudio_windows"].map(|f| format!("capture/{f}.c"))).flag_if_supported("/utf-8").warnings(false).compile("capture");
+            for l in ["gdi32", "user32", "ole32"] { println!("cargo:rustc-link-lib={l}"); }
+        }
+        "linux" => cc::Build::new().file("capture/pwcapture_linux.c").include("capture/include").define("_REENTRANT", None).opt_level(2).warnings(false).compile("capture"),
+        _ => {}
+    }
 }
 
 /// The FFmpeg in ffmpeg/ for what's being built, if there is one, goes in the app.

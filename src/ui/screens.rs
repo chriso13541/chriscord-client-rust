@@ -103,6 +103,7 @@ impl App {
         match d {
             Dialog::Ask(q) => return self.paint_ask(q, a),
             Dialog::Programs => return self.paint_programs(a),
+            Dialog::Share => return self.paint_share(a),
             Dialog::Token { title, text, token, link, saved, ok } => return self.paint_token(title, text, token, link, saved, *ok, a),
             Dialog::Text(name, t) => return self.paint_text(name, t, a),
             Dialog::Custom => return self.paint_custom(a),

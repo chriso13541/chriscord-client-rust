@@ -31,7 +31,10 @@ struct InCall { no: u64, board: String, call: Call, stage: Stage, answered: bool
     /// The screens you're watching: to ask for again on another connection.
     watching: HashSet<String>, most: (i64, i64),
     /// Your camera's on, and the server was last told so then.
-    camera: Option<Instant> }
+    camera: Option<Instant>,
+    /// The same of your screen: what it's shared at, whether to carry on after
+    /// a drop, and where the window is, if it's one.
+    screen: Option<Instant>, at: (usize, u32), resume: bool, window: &'static str }
 #[derive(Default)]
 pub struct Voice { now: Option<InCall>, muted: bool, deaf: bool, devices: (String, String), test: Option<(Stream, Stream)>, /** Your camera, only for you (settings), and which time that is. */ look: Option<call::camera::Camera>, looks: u64, shown: Option<Now> }
 
@@ -98,7 +101,7 @@ impl Core {
         // (Pictures go straight to the window: this thread may be waiting on the server.)
         let mut call = Call::new(Crypt::new(board, &me, &id), Arc::new(move |e| if let call::Ev::Picture = e { super::emit(Ev::Frame) } else { let _ = tx.send(Cmd::Call(no, e)); }));
         call.devices(&self.voice.devices.0, &self.voice.devices.1);
-        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false, listen: None, until: Instant::now(), heard: HashMap::new(), watching: HashSet::new(), most: (0, 0), camera: None });
+        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false, listen: None, until: Instant::now(), heard: HashMap::new(), watching: HashSet::new(), most: (0, 0), camera: None, screen: None, at: (0, 0), resume: true, window: "focused" });
         self.start_call(true);
         self.presence_soon();
         Ok(())
@@ -134,6 +137,7 @@ impl Core {
     pub(super) fn hang_up(&mut self, say: bool) {
         let Some(c) = self.voice.now.take() else { return };
         drop(c);
+        self.sharing.clear();
         if say { let _ = self.send(jobj! { "type": "leave_voice" }); }
         self.presence_soon();
         self.voice.shown = None;
@@ -205,6 +209,17 @@ impl Core {
                 self.ui(Ev::Camera(s));
             }
             call::Ev::Key(who, screen) => { let mut m = jobj! { "type": "voice_keyframe", "board_id": &c.board, "target": who }; if screen { m.set("kind", "screen"); } let _ = self.send(m); }
+            call::Ev::Share(n, s) => {
+                use crate::share::State as S;
+                if n != c.call.share_no { return; }
+                match &s {
+                    S::On(i) => { c.at = (i.h, i.fps); self.screen_said(true); }
+                    S::Off(_) => { c.call.share(None, ""); self.screen_over(); }
+                    S::Window(w) => { c.window = w; let m = jobj! { "type": "voice_screen_window", "board_id": &c.board, "window": *w }; let _ = self.send(m); }
+                    _ => {}
+                }
+                self.ui(Ev::Share(s));
+            }
             call::Ev::Talking(on) => {
                 let m = jobj! { "type": "speaking", "board_id": &c.board, "speaking": on };
                 let _ = self.send(m);
@@ -259,13 +274,38 @@ impl Core {
         c.camera = on.then(Instant::now);
         let _ = self.send(jobj! { "type": "voice_video", "board_id": &self.voice.now.as_ref().unwrap().board, "video": on });
     }
+    /// Starts sharing your screen or a window (in place of any other), or stops.
+    pub(super) fn share(&mut self, w: Option<crate::share::Want>) {
+        use crate::share::State as S;
+        let Some(me) = self.live.as_ref().map(|l| l.me.clone()) else { return };
+        let Some(c) = &mut self.voice.now else { return self.ui(Ev::Share(S::Off(String::new()))) };
+        let off = w.is_none();
+        if let Some(w) = &w { c.resume = w.resume; }
+        self.sharing = w.as_ref().filter(|w| w.window).map(|w| w.name.clone()).unwrap_or_default();
+        c.call.share(w, &me);
+        if off { self.screen_over(); } else { self.presence_soon(); }
+    }
+    pub(super) fn share_sound(&mut self, on: bool) { if let Some(c) = &self.voice.now { c.call.shared(|s| s.sound(on)); } }
+    fn screen_said(&mut self, on: bool) {
+        let Some(c) = &mut self.voice.now else { return };
+        c.screen = on.then(Instant::now);
+        let (b, at, w) = (c.board.clone(), c.at, c.window);
+        // (What it's shared at, so the server knows who wants less.)
+        if on { let _ = self.send(jobj! { "type": "voice_screen_native", "board_id": &b, "height": at.0 as i64, "fps": at.1 as i64 }); let _ = self.send(jobj! { "type": "voice_screen_window", "board_id": &b, "window": w }); }
+        let _ = self.send(jobj! { "type": "voice_screen", "board_id": &b, "screen": on });
+    }
+    fn screen_over(&mut self) {
+        self.sharing.clear();
+        self.presence_soon();
+        if self.voice.now.as_mut().is_some_and(|c| { c.window = "focused"; c.screen.is_some() }) { self.screen_said(false); }
+    }
     /// Your camera in settings, sent nowhere.
     pub(super) fn camera_look(&mut self, w: Option<Want>) {
         let was = self.voice.look.take().is_some();
         self.voice.looks += 1;
         let (Some(mut w), n, tx) = (w, self.voice.looks, self.tx.clone()) else { return };
         w.again = was;
-        let own = call::video::Own::new("", Arc::new(|| super::emit(Ev::Frame)));
+        let own = call::video::Own::new("", false, Arc::new(|| super::emit(Ev::Frame)));
         self.voice.look = Some(call::camera::Camera::start(w, own, Box::new(|_, _| {}), Box::new(move |s| { let _ = tx.send(Cmd::CameraLooked(n, s)); })));
     }
     pub(super) fn camera_looked(&mut self, n: u64, s: State) { if n == self.voice.looks { if let State::Off(_) = s { self.voice.look = None; } self.ui(Ev::CameraLook(s)); } }
@@ -288,7 +328,7 @@ impl Core {
     /// The server's connection has gone.
     pub(super) fn call_lost(&mut self) {
         if !self.call_is_here() { return; }
-        if let Some(c) = &mut self.voice.now { c.stage = Stage::Back; c.try_at = None; c.call.disconnect(); self.show_call(); self.ui(Ev::Sound("error")); }
+        if let Some(c) = &mut self.voice.now { c.stage = Stage::Back; c.try_at = None; c.call.disconnect(); c.call.shared(|s| s.smaller(0, 0)); let end = !c.resume && c.call.sharing(); if end { c.call.share(None, ""); c.screen = None; self.sharing.clear(); self.ui(Ev::Share(crate::share::State::Off("Your connection dropped, so your stream ended".into()))); } self.show_call(); self.ui(Ev::Sound("error")); }
     }
     /// The signed member list changed: whoever's off it must not keep a key.
     pub(super) fn call_list_changed(&mut self) { if !self.call_is_here() { return; } if let Some(c) = &self.voice.now { c.call.crypt.lock().unwrap().rotate(); } }
@@ -296,6 +336,7 @@ impl Core {
     pub(super) fn call_denied(&mut self) { if !self.call_is_here() { return; }
         // (Or your camera, if it's only just been turned on.)
         if let Some(c) = self.voice.now.as_mut().filter(|c| c.camera.is_some_and(|t| t.elapsed() < Duration::from_secs(2))) { c.camera = None; c.call.camera(None, ""); self.ui(Ev::Camera(State::Off(String::new()))); }
+        if let Some(c) = self.voice.now.as_mut().filter(|c| c.screen.is_some_and(|t| t.elapsed() < Duration::from_secs(2))) { c.screen = None; c.call.share(None, ""); self.screen_over(); self.ui(Ev::Share(crate::share::State::Off(String::new()))); }
         if self.voice.now.as_ref().is_some_and(|c| !c.answered && c.stage == Stage::Joining) { let b = self.voice.now.as_ref().unwrap().board.clone(); let me = self.live.as_ref().map(|l| l.me.clone()).unwrap_or_default(); if !self.here(&b).contains(&me) { self.hang_up(true); } } }
 
     /// Voice messages from the server.
@@ -330,6 +371,7 @@ impl Core {
                 if now != was { self.show_call(); }
                 // It's lost track of your camera.
                 if self.voice.now.as_ref().is_some_and(|c| c.stage == Stage::On && c.camera.is_some_and(|t| t.elapsed() > Duration::from_secs(3))) { let me = &self.live.as_ref().unwrap().me; if now.contains(me) && !self.live.as_ref().unwrap().calls.cameras.contains(me) { self.camera_said(true); } }
+                if self.voice.now.as_ref().is_some_and(|c| c.stage == Stage::On && c.screen.is_some_and(|t| t.elapsed() > Duration::from_secs(3))) { let me = &self.live.as_ref().unwrap().me; if now.contains(me) && !self.live.as_ref().unwrap().calls.screens.contains(me) { self.screen_said(true); } }
             }
             "voice_mute_state" => { l.calls.mutes.insert(j.s("username"), (j.b("muted"), j.b("deafened"))); let s = l.calls.clone(); self.ui(Ev::Voice(s)); }
             "voice_status_snapshot" => { for m in j.get("statuses").arr() { l.calls.mutes.insert(m.s("username"), (m.b("muted"), m.b("deafened"))); } let s = l.calls.clone(); self.ui(Ev::Voice(s)); }
@@ -347,7 +389,10 @@ impl Core {
                 self.watch_again();
                 // (A server that's been restarted doesn't know it's on.)
                 if self.voice.now.as_ref().is_some_and(|c| c.camera.is_some()) { self.camera_said(true); }
+                if self.voice.now.as_ref().is_some_and(|c| c.screen.is_some()) { self.screen_said(true); }
             },
+            "voice_screen_low" => if let Some(c) = self.voice.now.as_ref().filter(|_| here) { let (h, f) = (j.i("height").max(0) as usize, j.i("fps").clamp(0, 240) as u32); c.call.shared(|s| s.smaller(h, f)); },
+            "voice_screen_viewers" => if here && mine { let me = l.me.clone(); let v = j.get("viewers").arr().iter().map(|u| u.str().to_string()).filter(|u| *u != me).collect(); self.ui(Ev::Viewers(v)); },
             "voice_ice" => if let Some(n) = net { n.candidate(j.get("candidate").str()); },
             "voice_renegotiate" => if let Some(n) = net { match n.offer(j.get("sdp").str()) {
                 Ok(sdp) => { let m = jobj! { "type": "voice_renegotiate_answer", "board_id": &self.voice.now.as_ref().unwrap().board, "sdp": sdp }; let _ = self.send(m); }

@@ -7,7 +7,7 @@
 //! from its page — docs/PARITY.md says how.
 
 mod attach;
-mod calls; mod camera;
+mod calls; mod camera; mod share;
 mod chat;
 mod conn;
 mod emoji;
@@ -90,7 +90,7 @@ pub enum Act {
 pub enum Note { Engine(Ev), /** What's in a file that can be played (or how it looks at some moment); there's something new from the one playing. */ Looked(String, Option<f64>, player::Look), Playing, Preview(u64, Option<Image>), Picked(Result<Vec<std::path::PathBuf>, String>),
     /// A file or folder chosen for something in settings.
     Chosen(&'static str, Result<Option<std::path::PathBuf>, String>),
-    Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>), /** What your camera can do. */ Camera(camera::Known),
+    Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>), /** What your camera can do. */ Camera(camera::Known), /** What there is to share. */ Sources(Result<Vec<crate::share::Source>, String>),
     /// A background picture, softened and ready.
     Backdrop(u64, Option<Image>), /** Bound keys that are down, in any window. */ Keys(HashSet<String>), Unpacked(motion::Slot, Option<Image>) }
 
@@ -98,7 +98,7 @@ pub struct Hit { at: Rect, act: Act, cursor: Cursor, tip: std::borrow::Cow<'stat
 
 #[derive(PartialEq, Clone, Copy)]
 enum Screen { Gate, Servers, Chat }
-pub enum Dialog { Add, Forget(usize), Delete(String), Picture(String), Plugin(String), Downloads, Stickers, Custom, /** The card about the server. */ Server, /** The signed member list; making an invite. */ List, Invite,
+pub enum Dialog { Add, Forget(usize), Delete(String), Picture(String), Plugin(String), Downloads, Stickers, Custom, /** What to share. */ Share, /** The card about the server. */ Server, /** The signed member list; making an invite. */ List, Invite,
     /// The emoji picker: for reacting to a message, or the box; where the mouse was.
     Emoji(Option<String>, (f64, f64)),
     Ask(Box<menu::Ask>), Profile(String, Rect, profile::Place), Programs, Text(String, String),
@@ -337,6 +337,7 @@ impl App {
             Note::Keys(k) => self.keys_held(k),
             Note::Devices(d) => if let Some(s) = &mut self.set { s.devices = d; },
             Note::Encoder(f, n) => if let Some(s) = &mut self.set { (s.ffmpeg, s.nvenc) = (f, Some(n)); },
+            Note::Sources(r) => self.share_found(r),
             Note::Camera(k) => self.camera_known(k),
             Note::Programs(p) => if let Some(s) = &mut self.set { s.programs = Some(p); },
             Note::Backdrop(no, i) => if no == self.backdrop_no { self.backdrop = i; },
@@ -485,6 +486,8 @@ impl App {
                 if c.is_none() || self.call.as_ref().zip(c.as_ref()).is_some_and(|(o, c)| (&o.board, &o.domain) != (&c.board, &c.domain)) { self.stage_over(); }
                 self.call = c; self.hear(); }
             Ev::Camera(s) => self.camera_said(s),
+            Ev::Share(s) => self.share_said(s),
+            Ev::Viewers(v) => self.share_viewers(v),
             Ev::CameraLook(s) => self.camera_looked(s),
             Ev::Mute(m, d) => self.hushed = (m, d),
             Ev::Speaking(u, on) => if self.talking.get(&u).is_some_and(|t| t.0) != on { self.talking.insert(u, (on, Instant::now())); },
@@ -865,7 +868,7 @@ impl App {
         self.x.res.open = false;
         match &self.dialog {
             Some(Dialog::Picture(_)) => { if self.view_fresh() { return; } let m = self.mouse; return self.view_zoom(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, m); }
-            Some(Dialog::Plugin(_) | Dialog::Downloads | Dialog::List) => { self.x.pop_scroll = (self.x.pop_scroll - d).max(0.0); self.dirty = true; return; }
+            Some(Dialog::Plugin(_) | Dialog::Downloads | Dialog::List | Dialog::Share) => { self.x.pop_scroll = (self.x.pop_scroll - d).max(0.0); self.dirty = true; return; }
             Some(Dialog::Profile(..) | Dialog::Server) => { self.x.card_scroll = (self.x.card_scroll - d).max(0.0); self.dirty = true; return; }
             Some(Dialog::Stickers) => { self.picker_scroll = (self.picker_scroll - d).max(0.0); self.dirty = true; return; }
             _ => {}
@@ -994,7 +997,7 @@ impl App {
             Act::Suggest(i) => { self.accept(Some(i)); }
             Act::Plugin(id) => { let open = matches!(&self.dialog, Some(Dialog::Plugin(p)) if *p == id); if open { self.act(Act::CloseDialog); } else { self.x.pop_scroll = 0.0; self.dialog = Some(Dialog::Plugin(id)); self.focus(None); } }
             Act::Call(b) => self.call_click(b),
-            Act::Do(what, arg) => if !(self.call_do(what) || self.camera_do(what, &arg) || self.media_do(what, &arg) || self.stage_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
+            Act::Do(what, arg) => if !(self.call_do(what) || self.camera_do(what, &arg) || self.share_do(what, &arg) || self.media_do(what, &arg) || self.stage_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
             Act::Focus(b) => { self.focus(Some(b)); let m = self.mouse; self.field(b).click(m, false); self.held = Some(b); }
             // Twice quickly fills the screen, or stops; once and moving drags. (Not
             // until it moves: the system takes the mouse from then on, and
