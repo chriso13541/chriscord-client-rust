@@ -31,6 +31,7 @@ mod server;
 mod settings;
 mod signin;
 mod spell;
+mod stage;
 mod suggest;
 mod theme;
 mod win;
@@ -255,10 +256,12 @@ pub fn run() -> Result<(), String> {
             if timing { eprintln!("frame {:.1} ms, {:.1} of it showing it", t.elapsed().as_secs_f64() * 1000.0, a.win.took); }
             // One frame for each the screen shows, while things move.
             if (a.gliding() || a.x.motion.on) && a.win.next_frame() { a.x.motion.drawn = None; }
-        } else if !a.dirty && !a.media_redraw() { a.dirty = true; continue; }
+        } else if !a.dirty && !(a.media_redraw() && a.stage_redraw()) { a.dirty = true; }
         let wait = a.next_wake();
         let wait = match a.media_wake() { Some(m) if wait < 0 || m < wait => m, _ => wait };
-        if !queue.lock().unwrap().is_empty() { continue; }
+        // (Something new already: only a look at what's been typed and clicked,
+        // which mustn't be kept waiting however fast pictures come.)
+        let wait = if queue.lock().unwrap().is_empty() { wait } else { 0 };
         for i in a.win.wait(wait) {
             a.input(i);
         }
@@ -271,6 +274,7 @@ impl App {
     fn save_prefs(&mut self) {
         self.prefs.set("zoom", (self.zoom * 100.0).round() as i64).set("members", self.members).set("recent_emoji", self.recent.iter().map(Json::from).collect::<Vec<_>>());
         self.hear();
+        self.stage_limits();
         if let Err(e) = util::write_atomic(&prefs_path(), self.prefs.pretty().as_bytes()) { self.toast(format!("Couldn't save that: {e}")); }
     }
     fn field(&mut self, b: Box_) -> &mut Field { self.boxes.get_mut(&b).unwrap() }
@@ -322,6 +326,7 @@ impl App {
 
     fn note(&mut self, n: Note) {
         if matches!(n, Note::Playing) { return; } // (media_tick sees to it)
+        if matches!(n, Note::Engine(Ev::Frame)) { return self.stage_pics(); }
         self.dirty = true;
         match n {
             Note::Playing => {}
@@ -437,6 +442,7 @@ impl App {
                 self.win.title(&t);
             }
             Ev::Dropped => { self.offline = true; self.typed = None; }
+            Ev::Frame => {} // (see note)
             Ev::Media(k, u) => self.media_at(k, u),
             Ev::Ping(ms) => self.x.conn.ping(ms),
             Ev::Secure(s) => self.x.conn.secure(s),
@@ -475,13 +481,14 @@ impl App {
             Ev::Call(c) => {
                 // (What was known of who's talking was about that channel, while it was connected.)
                 if c.as_ref().is_none_or(|c| c.stage == crate::session::Stage::Back || self.call.as_ref().is_none_or(|o| (&o.board, &o.domain) != (&c.board, &c.domain))) { self.talking.clear(); }
+                if c.is_none() || self.call.as_ref().zip(c.as_ref()).is_some_and(|(o, c)| (&o.board, &o.domain) != (&c.board, &c.domain)) { self.stage_over(); }
                 self.call = c; self.hear(); }
             Ev::Mute(m, d) => self.hushed = (m, d),
             Ev::Speaking(u, on) => if self.talking.get(&u).is_some_and(|t| t.0) != on { self.talking.insert(u, (on, Instant::now())); },
             Ev::List(p) => self.got_list(p),
             Ev::Moved { by, to } => { self.toast(format!("{} moved you to {to}", if by.is_empty() { "A moderator" } else { &by })); }
             Ev::Sound(s) => self.sound(s),
-            Ev::Voice(mut v) => { self.voice = std::mem::take(&mut v.channels); self.calls = v; }
+            Ev::Voice(mut v) => { self.voice = std::mem::take(&mut v.channels); self.calls = v; self.stage_voice(); }
             Ev::Picture(u, d) => self.got_face(u, d),
             Ev::File(id, d) => self.unpack(motion::Slot::File(id), d),
             Ev::SendFailed { tag: 0, why } => self.toast(format!("That wasn’t sent: {why}")),
@@ -589,7 +596,9 @@ impl App {
         self.links.clear();
         self.x.frame_at = None;
         self.x.play.spot = None;
+        self.x.stage.spots.clear();
         let all = r(0.0, 0.0, self.g.w, self.g.h);
+        if self.stage_screen(all) { self.x.motion.old = None; self.tooltip(all); self.stage_seen(); self.g.end(); self.win.present(&self.g.px.borrow()); self.shot(); return self.point(); }
         if self.media_over(all) { self.x.motion.old = None; self.media_seen(); self.g.end(); self.win.present(&self.g.px.borrow()); self.shot(); return self.point(); }
         if self.backdrop.is_none() || self.set.is_some() { self.x.back = None; self.g.rect(all, bg0()); }
         let body = r(0.0, TITLE, all.w, all.h - TITLE);
@@ -615,6 +624,7 @@ impl App {
         self.tooltip(all);
         self.conn_watch();
         self.media_seen();
+        self.stage_seen();
         self.g.end();
         self.win.present(&self.g.px.borrow());
         self.shot();
@@ -796,6 +806,7 @@ impl App {
             Input::Move(x, y) => {
                 self.mouse = (x / k, y / k);
                 self.media_moved();
+                self.stage_moved();
                 if let (true, Some((_, p))) = (self.x.titled, self.x.title) { if (p.0 - self.mouse.0).abs() + (p.1 - self.mouse.1).abs() >= 4.0 { self.x.title = None; self.x.titled = false; return self.win.drag(8); } }
                 if let Some((w, a)) = self.sliding.clone() { self.slid(w, &a, false); }
                 if let Some(b) = self.held { let m = self.mouse; self.field(b).click(m, true); self.dirty = true; }
@@ -887,7 +898,7 @@ impl App {
 
     fn key(&mut self, k: K, m: Mods) {
         self.mods = m;
-        if self.media_key(Some(k), "", m) { return; }
+        if self.stage_key(k) || self.media_key(Some(k), "", m) { return; }
         if self.menu.is_some() { self.menu = None; self.dirty = true; if k == K::Esc { return; } }
         if m.ctrl && m.shift { match k { K::Char('m' | 'M') => { self.call_do("mute"); return; } K::Char('d' | 'D') => { self.call_do("deafen"); return; } _ => {} } }
         if m.ctrl && k == K::Char('c') && self.focus.is_none_or(|b| !self.boxes[&b].selected()) { if let Some(t) = self.picked_text() { self.win.copy(&t); return; } }
@@ -980,7 +991,7 @@ impl App {
             Act::Suggest(i) => { self.accept(Some(i)); }
             Act::Plugin(id) => { let open = matches!(&self.dialog, Some(Dialog::Plugin(p)) if *p == id); if open { self.act(Act::CloseDialog); } else { self.x.pop_scroll = 0.0; self.dialog = Some(Dialog::Plugin(id)); self.focus(None); } }
             Act::Call(b) => self.call_click(b),
-            Act::Do(what, arg) => if !(self.call_do(what) || self.media_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
+            Act::Do(what, arg) => if !(self.call_do(what) || self.media_do(what, &arg) || self.stage_do(what, &arg) || self.list_do(what, &arg) || self.menu_do(what, &arg) || self.gate_do(what, &arg) || self.results_do(what, &arg) || self.plugin_do(what, &arg) || self.popup_do(what, &arg) || self.card_do(what, &arg) || self.chat_do(what, &arg)) { self.settings_do(what, &arg); },
             Act::Focus(b) => { self.focus(Some(b)); let m = self.mouse; self.field(b).click(m, false); self.held = Some(b); }
             // Twice quickly fills the screen, or stops; once and moving drags. (Not
             // until it moves: the system takes the mouse from then on, and

@@ -4,8 +4,10 @@
 pub mod audio;
 pub mod codec;
 pub mod crypt;
+pub mod frames;
 pub mod rtc;
 pub mod sound;
+pub mod video;
 
 use crate::log;
 use audio::{Mic, Mixer};
@@ -15,7 +17,7 @@ use sound::{Stream, Use};
 use std::sync::{Arc, Mutex};
 
 /// What the sound threads tell the rest of the app.
-pub enum Ev { Up, Down, Candidate { candidate: String, mid: String }, /** You started or stopped talking. */ Talking(bool) }
+pub enum Ev { Up, Down, Candidate { candidate: String, mid: String }, /** You started or stopped talking. */ Talking(bool), /** A camera or screen can't be shown till there's a whole picture of it. */ Key(String, bool), /** There's a new picture of someone. */ Picture }
 type On = Arc<dyn Fn(Ev) + Send + Sync>;
 
 /// The parts that go on through a reconnect.
@@ -41,7 +43,7 @@ impl Call {
                 if talking != (go && m.open) { talking = !talking; on(Ev::Talking(talking)); }
                 if !go { return; }
                 let Some(n) = net.lock().unwrap().clone() else { return };
-                if let Some(p) = enc.encode(pcm) { let p = crypt.lock().unwrap().seal(&p); n.send(at, p); }
+                if let Some(p) = enc.encode(pcm) { let p = crypt.lock().unwrap().seal(crypt::AUDIO, &p); n.send(at, p); }
             }))));
         }
         if self.speakers.is_none() || self.devices.1 != speakers {
@@ -55,15 +57,45 @@ impl Call {
     pub fn connect(&self, server: Vec<std::net::IpAddr>, others: usize) -> Result<String, String> {
         self.disconnect();
         let (crypt, mixer, on) = (self.crypt.clone(), self.mixer.clone(), self.on.clone());
+        let (a, b) = (on.clone(), on.clone());
+        let streams = video::Streams::new(crypt.clone(), Arc::new(move |of: &video::Of| a(Ev::Key(of.0.clone(), of.1))), Arc::new(move || b(Ev::Picture)));
         let (n, offer) = rtc::Net::new(server, others, Box::new(move |e| match e {
             rtc::Ev::Up => on(Ev::Up),
             rtc::Ev::Down => on(Ev::Down),
             rtc::Ev::Candidate { candidate, mid } => on(Ev::Candidate { candidate, mid }),
-            rtc::Ev::Sound(who, seq, data) => { let p = crypt.lock().unwrap().open(&who, &data); if let Some(p) = p { mixer.lock().unwrap().packet(&who, seq, &p); } }
+            rtc::Ev::Sound(who, seq, data) => { let p = crypt.lock().unwrap().open(&who, crypt::AUDIO, &data); if let Some(p) = p { mixer.lock().unwrap().packet(&who, seq, &p); } }
+            rtc::Ev::Screen(who, seq, at, data) => { let p = crypt.lock().unwrap().open(&who, crypt::AUDIO, &data); if let Some(p) = p { mixer.lock().unwrap().screen(&who, seq, at, &p); } }
+            rtc::Ev::Picture(who, screen, f) => streams.push((who, screen), f),
         }))?;
         *self.net.lock().unwrap() = Some(n);
         *self.mixer.lock().unwrap() = Mixer::default(); // (packets are numbered afresh)
         Ok(offer)
+    }
+    /// Sends a raw H.264 file over and over as your camera or screen, the
+    /// latter with a beep at each whole second (for the checks: `--cli`).
+    pub fn send_file(&self, f: Vec<u8>, screen: bool, fps: f64) {
+        let (net, crypt) = (self.net.clone(), self.crypt.clone());
+        // Split where each picture's only slice ends.
+        let starts: Vec<usize> = (0..f.len().saturating_sub(3)).filter(|i| f[*i..*i + 3] == [0, 0, 1]).chain([f.len()]).collect();
+        let (mut frames, mut from) = (vec![], 0);
+        for w in starts.windows(2) { if matches!(f[w[0] + 3] & 31, 1 | 5) { frames.push(f[from..w[1]].to_vec()); from = w[1]; } }
+        std::thread::spawn(move || {
+            let (t0, mut enc, mut sound) = (std::time::Instant::now(), codec::Encoder::stereo().unwrap(), 0u64);
+            for n in 0u64.. {
+                let at = n as f64 * 1000.0 / fps;
+                let Some(to) = net.lock().unwrap().clone() else { return };
+                while screen && sound as f64 * 20.0 <= at {
+                    let pcm: Vec<i16> = (0..FRAME).flat_map(|i| { let t = (sound * FRAME as u64 + i as u64) as f64 / 48000.0; [if t % 1.0 < 0.1 { ((t * 1000.0 * std::f64::consts::TAU).sin() * 12000.0) as i16 } else { 0 }; 2] }).collect();
+                    if let Some(p) = enc.encode(&pcm) { let p = crypt.lock().unwrap().seal(crypt::AUDIO, &p); to.send_share(2, sound as f64 * 20.0, p); }
+                    sound += 1;
+                }
+                // (Encoding a picture takes a while, so it goes a little after the sound it belongs to.)
+                let due = std::time::Duration::from_secs_f64((at + if screen { 45.0 } else { 0.0 }) / 1000.0);
+                std::thread::sleep(due.saturating_sub(t0.elapsed()));
+                let p = crypt.lock().unwrap().seal(crypt::H264, &frames[(n % frames.len() as u64) as usize]);
+                to.send_share(screen as usize, at, p);
+            }
+        });
     }
     pub fn net(&self) -> Option<Arc<rtc::Net>> { self.net.lock().unwrap().clone() }
     pub fn disconnect(&self) { let n = self.net.lock().unwrap().take(); if let Some(n) = n { n.close(); } }

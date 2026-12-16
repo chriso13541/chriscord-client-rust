@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 
 const TRAILER: usize = 4 + 1 + 2;
 const MAGIC: [u8; 2] = [0xcc, 0xe2];
-const AUDIO: u8 = b'a';
+/// What a frame is of, which it's sealed as: sound, or a picture in VP8 or H.264.
+pub const AUDIO: u8 = b'a';
+pub const VP8: u8 = b'v';
+pub const H264: u8 = b'h';
 const VERSION: i64 = 2;
 /// Joins and leaves this close together make one new key.
 const ROTATE: Duration = Duration::from_millis(200);
@@ -32,21 +35,46 @@ const RESYNC: Duration = Duration::from_secs(2);
 fn nonce(counter: u32) -> [u8; 12] { let mut n = [0; 12]; n[8..].copy_from_slice(&counter.to_be_bytes()); n }
 
 /// ciphertext | tag | counter | key id | magic
-pub fn seal_frame(key: &Key, kid: u8, counter: u32, frame: &[u8]) -> Vec<u8> {
+pub fn seal_frame(key: &Key, kid: u8, counter: u32, kind: u8, frame: &[u8]) -> Vec<u8> {
     let mut aad = counter.to_be_bytes().to_vec();
-    aad.extend([kid, MAGIC[0], MAGIC[1], AUDIO]);
+    aad.extend([kid, MAGIC[0], MAGIC[1], kind]);
     let mut out = Aead::ChaCha20Poly1305.seal(key, &nonce(counter), &aad, frame);
     out.extend(&aad[..TRAILER]);
+    if kind == H264 { wrap(&out) } else { out }
+}
+/// A sealed picture as one H.264 unit, so it goes through what cuts those up
+/// for the network: a start code, a header, and a 03 wherever the bytes
+/// could be taken for another start code.
+fn wrap(f: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(f.len() + f.len() / 64 + 8);
+    out.extend([0, 0, 0, 1, 1]);
+    let mut zeros = 0;
+    for b in f {
+        if zeros >= 2 && *b <= 3 { out.push(3); zeros = 0; }
+        out.push(*b);
+        zeros = if *b == 0 { zeros + 1 } else { 0 };
+    }
     out
+}
+/// And back again; None if it's something else.
+pub fn unwrap(f: &[u8]) -> Option<Vec<u8>> {
+    let f = f.strip_prefix(&[0, 0, 0, 1]).or(f.strip_prefix(&[0, 0, 1])).unwrap_or(f).strip_prefix(&[1])?;
+    let (mut out, mut zeros) = (Vec::with_capacity(f.len()), 0);
+    for b in f {
+        if zeros >= 2 { if *b == 3 { zeros = 0; continue; } if *b <= 2 { return None; } }
+        out.push(*b);
+        zeros = if *b == 0 { zeros + 1 } else { 0 };
+    }
+    Some(out)
 }
 /// A sealed frame's key id and counter.
 pub fn frame_header(f: &[u8]) -> Option<(u8, u32)> {
     let n = f.len();
     (n >= 16 + TRAILER && f[n - 2..] == MAGIC).then(|| (f[n - 3], u32::from_be_bytes(f[n - 7..n - 3].try_into().unwrap())))
 }
-pub fn open_frame(key: &Key, f: &[u8]) -> Option<Vec<u8>> {
+pub fn open_frame(key: &Key, kind: u8, f: &[u8]) -> Option<Vec<u8>> {
     let (ct, t) = f.split_at(f.len().checked_sub(TRAILER)?);
-    Aead::ChaCha20Poly1305.open(key, &nonce(u32::from_be_bytes(t[..4].try_into().ok()?)), &[t, &[AUDIO]].concat(), ct)
+    Aead::ChaCha20Poly1305.open(key, &nonce(u32::from_be_bytes(t[..4].try_into().ok()?)), &[t, &[kind]].concat(), ct)
 }
 
 /// Which of a key's last 4096 counters have been seen: a frame sent twice
@@ -162,20 +190,22 @@ impl Crypt {
     }
     pub fn is(&self, board: &str, me: &str) -> bool { self.board == board && self.me == me }
 
-    pub fn seal(&mut self, frame: &[u8]) -> Vec<u8> {
+    pub fn seal(&mut self, kind: u8, frame: &[u8]) -> Vec<u8> {
         if self.next.is_some() && Instant::now() >= self.switch_at { self.cur = self.next.take().unwrap(); }
         let k = &mut self.cur;
-        let out = seal_frame(&k.key, k.kid as u8, k.counter, frame);
+        let out = seal_frame(&k.key, k.kid as u8, k.counter, kind, frame);
         k.counter = k.counter.wrapping_add(1);
         if k.counter == 0 { self.rotate(); } // four billion on one key: a new one
         out
     }
     /// Opens a frame from someone; None for one to drop.
-    pub fn open(&mut self, from: &str, f: &[u8]) -> Option<Vec<u8>> {
+    pub fn open(&mut self, from: &str, kind: u8, f: &[u8]) -> Option<Vec<u8>> {
         let got = (|| {
+            let whole;
+            let f = if kind == H264 { whole = unwrap(f).ok_or("not encrypted")?; &whole[..] } else { f };
             let (kid, counter) = frame_header(f).ok_or("not encrypted")?;
             let k = self.peers.get_mut(from).and_then(|p| p.keys.iter_mut().rev().find(|k| k.kid as u8 == kid)).ok_or("no key yet")?;
-            let p = open_frame(&k.key, f).ok_or("didn't decrypt")?;
+            let p = open_frame(&k.key, kind, f).ok_or("didn't decrypt")?;
             // (Only one that opened counts as seen: junk can't use them up.)
             Ok(k.seen.check(counter).then_some(p))
         })();
@@ -310,12 +340,14 @@ pub fn go_call() {
         let (x, kem): (Key, _) = (un("eph").try_into().unwrap(), un("kem"));
         assert!(crypto::ed25519_verify(&unhex(j.get("id").str()).unwrap(), &hello_message(b, "gö", &x, &kem), &un("sig")), "Go's hello");
         let key = eph.unwrap(&x, b, "gö", "rust", j.i("kid") as u32, &un("box")).expect("a key from Go");
-        assert_eq!(frame_header(&un("frame")), Some((j.i("kid") as u8, j.i("counter") as u32)));
-        assert_eq!(open_frame(&key, &un("frame")).expect("a frame from Go"), un("plain"));
+        let (kind, mut f) = ([AUDIO, VP8, H264][i as usize % 3], un("frame"));
+        if kind == H264 { f = unwrap(&f).expect("a picture from Go"); }
+        assert_eq!(frame_header(&f), Some((j.i("kid") as u8, j.i("counter") as u32)));
+        assert_eq!(open_frame(&key, kind, &f).expect("a frame from Go"), un("plain"));
         let who = [("gö", j.s("id")), ("rust", me.id.clone()), ("zed", "?".into())].map(|(n, k)| (n.to_string(), k)).into();
         assert_eq!(call_code(&who), j.s("code"));
         let (key, plain) = (crypto::random_n::<32>(), crypto::random_n::<200>());
-        println!("{}", jobj! { "kid": i as i64, "counter": i as i64 * 1000, "box": b64(&eph.wrap(&x, &mlkem::Ek::new(&kem).unwrap(), b, "rust", "gö", i, &key).unwrap()), "frame": b64(&seal_frame(&key, i as u8, i * 1000, &plain)), "plain": b64(&plain) });
+        println!("{}", jobj! { "kid": i as i64, "counter": i as i64 * 1000, "box": b64(&eph.wrap(&x, &mlkem::Ek::new(&kem).unwrap(), b, "rust", "gö", i, &key).unwrap()), "frame": b64(&seal_frame(&key, i as u8, i * 1000, kind, &plain)), "plain": b64(&plain) });
     }
     eprintln!("calls: go and rust take each other's hellos, keys and frames, and work out the same code");
 }
@@ -351,30 +383,44 @@ mod tests {
         let here = |ps: &mut [(Crypt, All)], v: &[&str]| { let v: Vec<String> = v.iter().map(|s| s.to_string()).collect(); for p in ps.iter_mut() { p.0.people(&v); } };
         here(&mut ps, &["ann", "bob"]);
         for i in 0..2 { let h = ps[i].0.hello(&ps[i].1, false); pass(&mut ps, vec![(i, (None, h))]); }
-        let f = ps[0].0.seal(b"hello bob");
-        assert_eq!(ps[1].0.open("ann", &f).as_deref(), Some(&b"hello bob"[..]));
-        assert!(ps[1].0.open("ann", &f).is_none(), "the same frame twice");
-        let mut bad = ps[0].0.seal(b"x"); bad[0] ^= 1;
-        assert!(ps[1].0.open("ann", &bad).is_none() && ps[1].0.open("ann", b"plain sound").is_none() && ps[1].0.open("zed", &f).is_none());
+        let f = ps[0].0.seal(AUDIO, b"hello bob");
+        assert_eq!(ps[1].0.open("ann", AUDIO, &f).as_deref(), Some(&b"hello bob"[..]));
+        assert!(ps[1].0.open("ann", AUDIO, &f).is_none(), "the same frame twice");
+        let mut bad = ps[0].0.seal(AUDIO, b"x"); bad[0] ^= 1;
+        assert!(ps[1].0.open("ann", AUDIO, &bad).is_none() && ps[1].0.open("ann", AUDIO, b"plain sound").is_none() && ps[1].0.open("zed", AUDIO, &f).is_none());
         assert_eq!((ps[0].0.state(&ps[0].1).1, ps[0].0.state(&ps[0].1).0), (vec![("bob".into(), With::Ok)], ps[1].0.state(&ps[1].1).0));
         // Someone new doesn't get the key that was in use before they came.
         ps.push(mk("cat", 3));
         here(&mut ps, &["ann", "bob", "cat"]);
         let h = ps[2].0.hello(&ps[2].1, false); pass(&mut ps, vec![(2, (None, h))]);
-        let before = ps[0].0.seal(b"still the old key");
-        assert!(ps[2].0.open("ann", &before).is_none() && ps[1].0.open("ann", &before).is_some());
+        let before = ps[0].0.seal(AUDIO, b"still the old key");
+        assert!(ps[2].0.open("ann", AUDIO, &before).is_none() && ps[1].0.open("ann", AUDIO, &before).is_some());
         std::thread::sleep(ROTATE + Duration::from_millis(20));
         for i in 0..3 { let o = { let (c, w) = &mut ps[i]; c.due(w) }; pass(&mut ps, o.into_iter().map(|o| (i, o)).collect()); }
         ps[0].0.switch_at = Instant::now();
-        let f = ps[0].0.seal(b"hello both");
-        assert!((1..3).all(|i| ps[i].0.open("ann", &f).as_deref() == Some(b"hello both")));
+        let f = ps[0].0.seal(AUDIO, b"hello both");
+        assert!((1..3).all(|i| ps[i].0.open("ann", AUDIO, &f).as_deref() == Some(b"hello both")));
         // …and someone who's left doesn't get the next one.
         here(&mut ps, &["ann", "bob"]);
         std::thread::sleep(ROTATE + Duration::from_millis(20));
         for i in 0..2 { let o = { let (c, w) = &mut ps[i]; c.due(w) }; assert!(o.iter().all(|o| o.0.as_deref() != Some("cat"))); pass(&mut ps, o.into_iter().map(|o| (i, o)).collect()); }
         ps[0].0.switch_at = Instant::now();
-        let f = ps[0].0.seal(b"without cat");
-        assert!(ps[2].0.open("ann", &f).is_none() && ps[1].0.open("ann", &f).is_some());
+        let f = ps[0].0.seal(AUDIO, b"without cat");
+        assert!(ps[2].0.open("ann", AUDIO, &f).is_none() && ps[1].0.open("ann", AUDIO, &f).is_some());
+    }
+    #[test]
+    fn pictures() {
+        let key = [7; 32];
+        for (i, n) in [0usize, 1, 5000, 70000].into_iter().enumerate() {
+            let p = vec![0u8; n];
+            for k in [VP8, H264] {
+                let f = seal_frame(&key, 1, i as u32, k, &p);
+                let g = if k == H264 { assert!(f[4..].windows(3).all(|w| w != [0, 0, 1])); unwrap(&f).unwrap() } else { f };
+                assert_eq!((open_frame(&key, k, &g), open_frame(&key, AUDIO, &g)), (Some(p.clone()), None));
+            }
+        }
+        for v in [&[0, 0, 3, 0, 0, 0, 1, 2][..], &[0, 0], &[3, 0, 0, 2, 0, 0, 3]] { assert_eq!(unwrap(&wrap(v)).as_deref(), Some(v)); }
+        assert!(unwrap(&[0, 0, 0, 1, 0x67, 1]).is_none() && unwrap(&[0, 0, 0, 1, 1, 5, 0, 0, 1, 9]).is_none() && unwrap(&[]).is_none());
     }
     #[test]
     fn windows_and_codes() {
@@ -383,6 +429,6 @@ mod tests {
         // (What the digits are is checked against Go's by tools/gocheck.)
         let m: BTreeMap<String, String> = [("ann", "AA"), ("bob", "bb")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         assert_eq!(call_code(&m).len(), 23);
-        assert!(frame_header(&[0; 22]).is_none() && open_frame(&[0; 32], b"abc").is_none());
+        assert!(frame_header(&[0; 22]).is_none() && open_frame(&[0; 32], AUDIO, b"abc").is_none());
     }
 }

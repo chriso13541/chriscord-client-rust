@@ -28,7 +28,7 @@ done
 # A plugin's encrypted lane, opened from here and taken by lane.go's own
 # plugin side, and its answer opened here.
 mkfifo back; "$here/../../target/release/chriscord-rust" --go-lane < back | ./gx lane > back
-# Calls: each side's hello, sending key and sound frames opened by the other.
+# Calls: each side's hello, sending key, sound and picture frames opened by the other.
 rm back; mkfifo back; "$here/../../target/release/chriscord-rust" --go-call < back | ./gx call > back
 # A member list started, changed and turned down from here.
 "$here/../../target/release/chriscord-rust" --go-list | ./gx list

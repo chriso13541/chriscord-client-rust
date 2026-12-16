@@ -49,6 +49,10 @@
   you; push to talk and the other keybinds from any window; a mic test; getting the call back
   after a drop; the code to compare. Keybinds don't work on macOS, and on Wayland only while an
   XWayland window (this one, say) is in front
+- Watching other people's cameras and shared screens, from either client: tiles above the messages
+  or the call on its own page, one large or several side by side, fullscreen, each stream's volume,
+  LIVE by who's sharing, and the most you want sent from Settings › Screen Sharing. Not while another
+  server's on screen (a stream's sound goes on), and without the Go client's figures on each tile
 - Staying in a call while another server's on screen (or the server list): its connection is kept,
   the bar says where the call is and goes back to it, and what was said there meanwhile is kept
 - The signed member list: setting one up, approving, proposing and turning down changes, where the
@@ -62,7 +66,7 @@
 
 ## Not yet
 
-- **Camera and screen sharing**, yours or other people's. Their settings are there and saved
+- **Your own camera and sharing your screen.** Their settings are there and saved
 - In the server's card: server settings, managing bots, and checking its version against the official ones
 - Server settings, managing emoji and stickers, roles' colours and groups, adding a bot
 - Exporting an account, a picture when making one
@@ -76,10 +80,10 @@ For those, use the Go client; it's the same account and the same folder.
 
 ## Order that makes sense
 
-1. Screen sharing and camera. Video wants the graphics card where there is one: `wgpu` for the
-   video tiles alone, with the CPU as the fallback. Capturing the screen and encoding it
-   don't go through whatever draws the window, so this doesn't need GPUI either.
-2. Server settings, roles and emoji, so a server can be run from here entirely.
+1. Your camera, with the Go client's FFmpeg settings. Sending a picture is there already
+   (`rtc.rs`, used by the checks: `--cli`, `sharing 1` and `sendfile`).
+2. Sharing your screen: the Go client's ways of capturing, and its smaller second picture.
+3. Server settings, roles and emoji, so a server can be run from here entirely.
 
 ## Why it draws by itself, and not with GPUI
 
@@ -144,6 +148,23 @@ first time it's needed. It's made by the Go client's recipe, so it has the same 
 encoders for webcams and screen sharing, and on Windows also what playing needs: reading `http`,
 and writing `rawvideo` and `pcm_s16le`. An `ffmpeg` put beside the app is used instead of it, and the one on
 the PATH if neither's there. The same one converts videos before they're sent.
+
+## How cameras and screens are watched
+
+`src/call/frames.rs` puts packets together into pictures, `video.rs` opens them, has one FFmpeg per
+stream decode them and brings them to the size they're shown at, and `ui/stage.rs` draws the tiles:
+only the ones with a new picture, not the window. A shared screen's sound and pictures carry the
+same clock; whichever's early waits for the other.
+
+Lost packets are asked for again, and a picture waits up to 250 ms for its own before a keyframe is
+asked for instead. That needed three things. The server must read what viewers send back, and take
+packets more than 64 behind the newest (both in chriscord-server from December 2026). str0m had a
+limit like that too: see `vendor/str0m/README.md`. With a 1080p60 screen and 1 packet in 100 lost,
+that's 60 pictures a second where it was 8; with 5 in 100, about 57. Against an older server, losing
+packets still means a still picture until the next keyframe.
+
+On two cores without a graphics card, a 1080p60 screen and a camera in the chat take about 40 % of
+one for the app and 32 % for FFmpeg; a 360p30 screen 19 and 2.
 
 ## Keeping it looking the same
 

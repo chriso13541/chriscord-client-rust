@@ -37,10 +37,11 @@ func call() {
 		var m struct { Id, Eph, Kem, Sig, Box, Frame, Plain string; Kid, Counter uint32 }; next := func() { m.Sig = ""; if !in.Scan() || json.Unmarshal(in.Bytes(), &m) != nil { bad("nothing came") } }; un := func(s string) []byte { b, _ := base64.StdEncoding.DecodeString(s); return b }
 		next(); id, _ := hex.DecodeString(m.Id); if !verifyHello(id, "bo\tard", "rust", un(m.Eph), un(m.Kem), un(m.Sig)) { bad("Go refuses the hello") }
 		peer := [32]byte(un(m.Eph)); ek, _ := mlkem.NewEncapsulationKey768(un(m.Kem)); key := make([]byte, 32); rand.Read(key); kid, ctr := uint32(i+250), uint32(i*77777777); box, err := wrapKey(priv, pub, peer, ek, "bo\tard", "gö", "rust", kid, key); if err != nil { bad("wrapping", err) }
-		plain := make([]byte, i*7); rand.Read(plain); ae, _ := newFrameAEAD(key); who := map[string]string{"gö": A.idHex, "rust": strings.ToUpper(m.Id), "zed": "?"}; e := base64.StdEncoding.EncodeToString
-		b, _ := json.Marshal(map[string]any{"id": A.idHex, "eph": e(pub[:]), "kem": e(dk.EncapsulationKey().Bytes()), "sig": e(ed25519.Sign(A.idPriv, helloMessage("bo\tard", "gö", pub[:], dk.EncapsulationKey().Bytes()))), "kid": kid, "box": e(box), "counter": ctr, "frame": e(sealFrameWith(ae, byte(kid), ctr, 'a', plain)), "plain": e(plain), "code": callCode(who)}); fmt.Println(string(b))
+		as := []byte("avh")[i%3] // sound, VP8, H.264
+		plain := make([]byte, i*i*7); rand.Read(plain); if i%2 == 1 { for j := range plain { plain[j] &= 3 } }; ae, _ := newFrameAEAD(key); who := map[string]string{"gö": A.idHex, "rust": strings.ToUpper(m.Id), "zed": "?"}; e := base64.StdEncoding.EncodeToString
+		b, _ := json.Marshal(map[string]any{"id": A.idHex, "eph": e(pub[:]), "kem": e(dk.EncapsulationKey().Bytes()), "sig": e(ed25519.Sign(A.idPriv, helloMessage("bo\tard", "gö", pub[:], dk.EncapsulationKey().Bytes()))), "kid": kid, "box": e(box), "counter": ctr, "frame": e(sealFrameWith(ae, byte(kid), ctr, as, plain)), "plain": e(plain), "code": callCode(who)}); fmt.Println(string(b))
 		next(); key, err = unwrapKey(priv, pub, peer, dk, "bo\tard", "rust", "gö", m.Kid, un(m.Box)); if err != nil { bad("Go can't open a key", err) }
-		ae, _ = newFrameAEAD(key); sealed, k, c, err := frameHeader('a', un(m.Frame)); if err != nil || k != byte(m.Kid) || c != m.Counter { bad("a frame's trailer", k, c, err) }; p, err := openSealed(ae, 'a', sealed); if err != nil || e(p) != m.Plain { bad("Go can't open a frame", err) }
+		ae, _ = newFrameAEAD(key); sealed, k, c, err := frameHeader(as, un(m.Frame)); if err != nil || k != byte(m.Kid) || c != m.Counter { bad("a frame's trailer", k, c, err) }; p, err := openSealed(ae, as, sealed); if err != nil || e(p) != m.Plain { bad("Go can't open a frame", err) }
 	}
 }
 

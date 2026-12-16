@@ -9,12 +9,16 @@ pub struct Encoder(*mut o::OpusEncoder);
 unsafe impl Send for Encoder {}
 impl Encoder {
     /// For one voice.
-    pub fn new() -> Option<Encoder> {
+    pub fn new() -> Option<Encoder> { Encoder::of(1, o::OPUS_APPLICATION_VOIP) }
+    /// For whatever a computer's playing, in stereo.
+    pub fn stereo() -> Option<Encoder> { Encoder::of(2, o::OPUS_APPLICATION_AUDIO) }
+    fn of(channels: i32, what: i32) -> Option<Encoder> {
         let mut e = 0;
-        let p = unsafe { o::opus_encoder_create(48000, 1, o::OPUS_APPLICATION_VOIP, &mut e) };
+        let p = unsafe { o::opus_encoder_create(48000, channels, what, &mut e) };
         (e == 0 && !p.is_null()).then_some(Encoder(p))
     }
-    pub fn encode(&mut self, pcm: &[i16; FRAME]) -> Option<Vec<u8>> {
+    /// 20 ms of it: left and right side by side, if it's stereo.
+    pub fn encode(&mut self, pcm: &[i16]) -> Option<Vec<u8>> {
         let mut out = vec![0u8; 4000];
         let n = unsafe { o::opus_encode(self.0, pcm.as_ptr(), FRAME as i32, out.as_mut_ptr(), out.len() as i32) };
         (n > 0).then(|| { out.truncate(n as usize); out })

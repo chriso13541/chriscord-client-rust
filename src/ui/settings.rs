@@ -1002,7 +1002,7 @@ impl App {
 
     fn page_share(&mut self, p: &mut Pen) {
         self.h2(p, "Screen Sharing");
-        self.later(p, "Screen sharing isn’t in this client yet. These are saved for then.");
+        self.later(p, "You can watch other people’s screens; sharing yours isn’t in this client yet. Settings for it are saved for then.");
         self.g.text("Sharing your screen", p.x, p.y, st(16.0, 700), strong());
         p.y += 32.0;
         let on = self.own("share", "resume", 1) != 0;
@@ -1394,6 +1394,8 @@ impl App {
         let n = v.round() as i64;
         match what {
             "menu-volume" => { self.prefs.at("people").at(arg).set("volume", n); self.hear(); self.set_menu_volume(n); }
+            "stage-h" => self.stage_slid(what, arg, 0.0),
+            "tile-loud" => self.stage_slid(what, arg, v),
             "mp-seek" | "mp-loud" => self.media_slid(what, arg, lo + (hi - lo) * ((m.0 - b.x - if what == "mp-loud" { 8.0 } else { 0.0 }) / (b.w - if what == "mp-loud" { 16.0 } else { 0.0 })).clamp(0.0, 1.0)),
             _ if self.set.is_none() => {}
             "crop" => if let Some(c) = &mut self.s().crop { c.drag(m, start); },
@@ -1406,7 +1408,7 @@ impl App {
             _ => {}
         }
     }
-    pub fn slide_done(&mut self, what: &'static str) { match what { "mp-seek" | "mp-loud" => self.media_slide_done(what), "snd" => self.save_client(), "menu-volume" => self.save_prefs(), "v-in" | "v-out" | "v-delay" | "v-sens" => { self.save_prefs(); self.saved("Saved", true); } _ => {} } }
+    pub fn slide_done(&mut self, what: &'static str) { match what { "mp-seek" | "mp-loud" => self.media_slide_done(what), "stage-h" | "tile-loud" => self.save_prefs(), "snd" => self.save_client(), "menu-volume" => self.save_prefs(), "v-in" | "v-out" | "v-delay" | "v-sens" => { self.save_prefs(); self.saved("Saved", true); } _ => {} } }
 
     /// Typing in a settings box.
     pub fn settings_typed(&mut self, b: Box_) { if b == Box_::S("hex") && self.set.as_ref().is_some_and(|s| s.picking.is_some()) { let t = self.boxes[&b].text.trim().to_lowercase(); if let Some(c) = parse(&if t.starts_with('#') { t } else { format!("#{t}") }) { self.s().picking.as_mut().unwrap().hsv = hsv(c); self.coloured(c); } } }

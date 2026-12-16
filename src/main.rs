@@ -91,6 +91,7 @@ fn cli() {
         Ev::Connected { domain, name, me } => println!("connected {domain} {name:?} as {me}"),
         Ev::Dropped => println!("dropped"),
         Ev::Media(k, u) => println!("media {k} {}", u.unwrap_or_default()),
+        Ev::Frame => for (of, s) in call::video::all() { if let Some(p) = s.take() { println!("frame {} {} {}x{} of {:?} {:08x} at {:.0}", of.0, if of.1 { "screen" } else { "camera" }, p.w, p.h, *s.size.lock().unwrap(), p.px[p.px.len() / 2 + p.w / 2], call::video::now_ms()); } },
         Ev::Ping(ms) => println!("ping {}", ms.map_or("lost".into(), |v| format!("{v:.1}"))),
         Ev::Secure(s) => println!("secure {s:?}"),
         Ev::Rooms(r) => println!("rooms {}", r.iter().map(|r| format!("{}:{}", r.name, r.boards.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(" ")),
@@ -190,6 +191,10 @@ fn cli() {
             // list <propose|approve|reject|withdraw|accept|start|invite> <json>
             "look" => Cmd::Look,
             "list" => { let w = n(); let w = ["propose", "approve", "reject", "withdraw", "accept", "start", "invite"].into_iter().find(|x| *x == w).unwrap_or("?"); Cmd::List(w, json::Json::parse(a.split_once(' ').map_or("", |x| x.1)).unwrap_or_default()) }
+            "watch" => { let who = n(); let on = n() == "1"; call::video::show(&(who.clone(), true)).room(640, 360); Cmd::WatchScreen { who, on, most: (n().parse().unwrap_or(0), n().parse().unwrap_or(0)) } }
+            "camera" => { let who = n(); call::video::show(&(who, false)).room(640, 360); continue; }
+            "sharing" => { call::rtc::SHARE.store(n() == "1", std::sync::atomic::Ordering::Relaxed); continue; }
+            "sendfile" => { let (w, f) = (n(), n()); Cmd::SendFile(std::fs::read(f).unwrap_or_default(), w == "screen", n().parse().unwrap_or(30.0)) }
             "mute" => Cmd::Mute(n() == "1", n() == "1"),
             "devices" => Cmd::Devices(n(), n()),
             "mictest" => Cmd::MicTest(n() == "1"),

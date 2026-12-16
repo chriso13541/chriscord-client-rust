@@ -109,6 +109,14 @@ impl App {
         let main = r(a.x + end + side, a.y, a.w - end - side, a.h);
         if self.backdrop.is_some() && main.x > left.right() { self.tint(r(left.right(), a.y, main.x - left.right(), a.h), fade(bg0(), 0.45)); }
         let found = self.x.res.mode != results::Mode::None;
+        if !self.in_call_here() { self.x.stage.view = false; }
+        if self.x.stage.view {
+            if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.tint(main, c); }
+            self.call_header(r(main.x, main.y, main.w, 48.0));
+            self.stage(r(main.x, main.y + 48.0, main.w, main.h - 48.0));
+            self.g.pop();
+            return;
+        }
         let mw = if found { results::WIDE.min(main.w * 0.6) } else if self.members && main.w > 560.0 { MEMBERS } else { 0.0 };
         if self.backdrop.is_some() { let c = fade(bg0(), 0.45); self.tint(r(main.x, main.y, main.w - mw, main.h), c); if mw > 0.0 { self.tint(r(main.right() - mw, main.y, mw, 48.0), c); } }
         self.header(r(main.x, main.y, main.w, 48.0));
@@ -116,6 +124,7 @@ impl App {
         if self.offline { y += self.strip(r(main.x, y, main.w - mw, 30.0), "Connection lost — reconnecting…", YELLOW); }
         if !self.warning.is_empty() { let w = self.warning.clone(); let h = self.strip(r(main.x, y, main.w - mw, 30.0), &w, RED); self.hit(r(main.x, y, main.w - mw, h), Act::Do("list-open", String::new()), Cursor::Hand, "Open the member list"); y += h; }
         y += self.list_strip(r(main.x, y, main.w - mw, 30.0));
+        y += self.stage(r(main.x, y, main.w - mw, main.bottom() - y));
         let col = r(main.x, y, main.w - mw, main.bottom() - y);
         let input = self.composer(col);
         self.messages(r(col.x, col.y, col.w, col.h - input));
@@ -270,6 +279,7 @@ impl App {
             self.hit(b, Act::Members, Cursor::Hand, "");
             x = b.x - 40.0;
         }
+        if self.in_call_here() && room(x - 40.0) { x = self.call_switch(x + 32.0, cy) - 40.0; }
         if room(x - 40.0) { let l = self.plugin_bar(x + 32.0, cy); if l < x + 32.0 { x = l - 36.0; } }
         if room(x) { self.downloads_button(r(x, a.y + 9.5, 32.0, 28.0)); x -= 36.0; }
         if room(x) { let on = self.x.res.mode == results::Mode::Pins; self.tool("keep", r(x, a.y + 9.5, 32.0, 28.0), 20.0, if on { accent() } else { muted() }, Act::Do("pins", String::new()), "Pinned messages"); x -= 36.0; }

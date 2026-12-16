@@ -56,6 +56,10 @@ rfd = { version = "0.15", default-features = false }
 pollster = "0.4"
 cpal = "0.18"
 
+# The published str0m but for one number: see vendor/str0m/README.md.
+[patch.crates-io]
+str0m = { path = "vendor/str0m" }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

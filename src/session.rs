@@ -115,6 +115,10 @@ pub enum Cmd {
     /// deafened), which microphone and speakers, hear yourself.
     Join(String),
     Leave,
+    /// (For the checks: a file of H.264, as your camera or screen.)
+    SendFile(Vec<u8>, bool, f64),
+    /// Someone's shared screen: at most this many lines, and pictures a second (0: as it's shared).
+    WatchScreen { who: String, on: bool, most: (i64, i64) },
     Mute(bool, bool),
     Devices(String, String),
     MicTest(bool),
@@ -156,6 +160,8 @@ pub enum Ev {
     /// The call you're in, if you are; you're (muted, deafened); someone
     /// started or stopped talking; a moderator moved you.
     Call(Option<Now>),
+    /// A new picture of someone's camera or screen (call/video.rs has it).
+    Frame,
     Mute(bool, bool),
     Speaking(String, bool),
     Moved { by: String, to: String },
@@ -561,6 +567,8 @@ impl Core {
             },
             Cmd::Join(b) => if let Err(e) = self.join(&b) { self.ui(Ev::Toast(capital(&e))); },
             Cmd::Leave => self.on_call(|s| s.hang_up(true)),
+            Cmd::SendFile(f, screen, fps) => { if let Some(c) = self.voice.call() { c.send_file(f, screen, fps); } }
+            Cmd::WatchScreen { who, on, most } => self.on_call(|s| s.watch_screen(&who, on, most)),
             Cmd::Mute(m, d) => self.on_call(|s| s.mute(m, d)),
             Cmd::Devices(m, s) => self.sound_devices(m, s),
             Cmd::MicTest(on) => self.mic_test(on),

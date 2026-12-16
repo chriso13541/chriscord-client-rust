@@ -17,6 +17,8 @@ pub struct Calls {
     pub back_soon: HashMap<String, Vec<String>>,
     /// (muted, deafened): by themselves, and by a moderator.
     pub mutes: HashMap<String, (bool, bool)>, pub server: HashMap<String, (bool, bool)>,
+    /// Whose camera is on, and who's sharing their screen; and how a shared window is, if it isn't in front.
+    pub cameras: HashSet<String>, pub screens: HashSet<String>, pub windows: HashMap<String, String>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage { Joining, On, /** Lost, and trying to get it back. */ Back }
@@ -25,11 +27,13 @@ pub enum Stage { Joining, On, /** Lost, and trying to get it back. */ Back }
 pub struct Now { pub board: String, /** Its name, its server, and that one's name. */ pub channel: String, pub domain: String, pub server: String, pub stage: Stage, /** Everyone in it should see the same one. */ pub code: String, pub with: Vec<(String, With)> }
 
 struct InCall { no: u64, board: String, call: Call, stage: Stage, answered: bool, try_at: Option<Instant>, tries: u32, /** It's worked at least once. */ ever: bool,
-    /** Who was already talking when you came in (`listen`): when to look next, and how often each has been heard (255: the server's said). */ listen: Option<Instant>, until: Instant, heard: HashMap<String, u8> }
+    /** Who was already talking when you came in (`listen`): when to look next, and how often each has been heard (255: the server's said). */ listen: Option<Instant>, until: Instant, heard: HashMap<String, u8>,
+    /// The screens you're watching: to ask for again on another connection.
+    watching: HashSet<String>, most: (i64, i64) }
 #[derive(Default)]
 pub struct Voice { now: Option<InCall>, muted: bool, deaf: bool, devices: (String, String), test: Option<(Stream, Stream)>, shown: Option<Now> }
 
-impl Voice { pub fn in_one(&self) -> bool { self.now.is_some() } }
+impl Voice { pub fn call(&self) -> Option<&Call> { self.now.as_ref().map(|c| &c.call) } pub fn in_one(&self) -> bool { self.now.is_some() } }
 
 /// What's known of people's keys, for the call's encryption.
 struct Known<'a>(&'a mut Core);
@@ -89,9 +93,10 @@ impl Core {
         if self.voice.now.take().is_some() { let _ = self.send(jobj! { "type": "leave_voice" }); }
         self.next_no += 1;
         let (no, tx) = (self.next_no, self.tx.clone());
-        let mut call = Call::new(Crypt::new(board, &me, &id), Arc::new(move |e| { let _ = tx.send(Cmd::Call(no, e)); }));
+        // (Pictures go straight to the window: this thread may be waiting on the server.)
+        let mut call = Call::new(Crypt::new(board, &me, &id), Arc::new(move |e| if let call::Ev::Picture = e { super::emit(Ev::Frame) } else { let _ = tx.send(Cmd::Call(no, e)); }));
         call.devices(&self.voice.devices.0, &self.voice.devices.1);
-        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false, listen: None, until: Instant::now(), heard: HashMap::new() });
+        self.voice.now = Some(InCall { no, board: board.into(), call, stage: Stage::Joining, answered: false, try_at: None, tries: 0, ever: false, listen: None, until: Instant::now(), heard: HashMap::new(), watching: HashSet::new(), most: (0, 0) });
         self.start_call(true);
         self.presence_soon();
         Ok(())
@@ -191,6 +196,8 @@ impl Core {
                 self.show_call();
             }
             call::Ev::Candidate { candidate, mid } => { let m = jobj! { "type": "voice_ice", "board_id": &c.board, "candidate": candidate, "sdp_mid": mid, "sdp_mline_index": 0i64 }; let _ = self.send(m); }
+            call::Ev::Picture => {}
+            call::Ev::Key(who, screen) => { let mut m = jobj! { "type": "voice_keyframe", "board_id": &c.board, "target": who }; if screen { m.set("kind", "screen"); } let _ = self.send(m); }
             call::Ev::Talking(on) => {
                 let m = jobj! { "type": "speaking", "board_id": &c.board, "speaking": on };
                 let _ = self.send(m);
@@ -231,6 +238,17 @@ impl Core {
         }
         for u in on { self.ui(Ev::Speaking(u, true)); }
     }
+    /// Starts or stops receiving someone's screen: nobody's is sent until it's
+    /// asked for. `most`: no bigger than this many lines, this many times a second.
+    pub(super) fn watch_screen(&mut self, who: &str, on: bool, most: (i64, i64)) {
+        let Some(c) = &mut self.voice.now else { return };
+        if on { c.watching.insert(who.into()); } else { c.watching.remove(who); c.call.mixer.lock().unwrap().no_screen(who); }
+        c.most = most;
+        let mut m = jobj! { "type": "voice_watch", "board_id": &c.board, "target": who, "watch": on };
+        if most.0 > 0 && most.1 > 0 { m.set("height", most.0).set("fps", most.1); }
+        let _ = self.send(m);
+    }
+    fn watch_again(&mut self) { let Some((v, most)) = self.voice.now.as_ref().map(|c| (c.watching.clone(), c.most)) else { return }; for u in v { self.watch_screen(&u, true, most); } }
     /// The connection to the server's back: so is the call.
     pub(super) fn call_again(&mut self) {
         if !self.call_is_here() { return; }
@@ -264,6 +282,8 @@ impl Core {
                 for (u, m) in j.get("mute_states").fields() { s.mutes.insert(u.clone(), (m.b("muted"), m.b("deafened"))); }
                 for u in j.get("server_muted").arr() { s.server.entry(u.str().into()).or_default().0 = true; }
                 for u in j.get("server_deafened").arr() { s.server.entry(u.str().into()).or_default().1 = true; }
+                for (k, v) in [("video_on", &mut s.cameras), ("screen_on", &mut s.screens)] { *v = j.get(k).arr().iter().map(|u| u.str().to_string()).collect(); }
+                for (u, w) in j.get("screen_window").fields() { s.windows.insert(u.clone(), w.str().into()); }
                 l.calls = s.clone();
                 self.ui(Ev::Voice(s));
                 let Some(c) = self.voice.now.as_ref().filter(|_| here) else { return };
@@ -288,6 +308,7 @@ impl Core {
             "voice_answer" => if let Some(n) = net {
                 if let Some(c) = &mut self.voice.now { c.answered = true; }
                 if let Err(e) = n.answer(j.get("sdp").str()) { log!("call: the server's answer: {e}"); }
+                self.watch_again();
             },
             "voice_ice" => if let Some(n) = net { n.candidate(j.get("candidate").str()); },
             "voice_renegotiate" => if let Some(n) = net { match n.offer(j.get("sdp").str()) {

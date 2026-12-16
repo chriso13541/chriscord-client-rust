@@ -56,6 +56,8 @@ impl App {
             for (is, icon, c) in [(deaf || sdeaf, "headset_off", if sdeaf { PURPLE } else { RED }), (muted_ || smuted, "mic_off", if smuted { PURPLE } else { RED }), (self.prefs.get("people").get(&u).b("muted"), "volume_off", RED)] {
                 if is { self.g.icon(icon, x, y + 4.0, 16.0, if gone { fade(c, 0.5) } else { c }); x -= 18.0; }
             }
+            if self.calls.cameras.contains(&u) { self.g.icon("videocam", x, y + 4.0, 16.0, muted()); x -= 18.0; }
+            if self.calls.screens.contains(&u) { let b = r(x - 12.0, y + 6.0, 28.0, 13.0); self.g.round(b, 3.0, rgb(0xe5383b)); self.g.centre("LIVE", b, st(8.8, 800).spacing(0.3), WHITE); x -= 32.0; }
             let d = self.display(&u);
             self.g.textc(&d, w.x + 72.0, cy, st(13.6, 400).max(x + 12.0 - w.x - 72.0), if gone { fade(RED, 0.7) } else { muted() });
             self.hit(o, Act::Voice(u.clone()), Cursor::Hand, if gone { "Lost their connection — they may be back in a moment" } else { "" });

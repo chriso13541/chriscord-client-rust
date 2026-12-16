@@ -3,6 +3,7 @@
 //! playing everyone smoothly. Ported from audio.go and playout.go, whose
 //! comments say why the numbers are what they are.
 
+use super::video::{now_ms, Unwrap};
 use super::codec::{Decoder, Denoiser, FRAME};
 use crate::json::Json;
 use std::collections::HashMap;
@@ -204,7 +205,7 @@ struct Voice { dec: Decoder, q: Queue, out: Playout, fade: bool, seq: Option<u64
 
 /// Everyone in the call but you, mixed.
 #[derive(Default)]
-pub struct Mixer { voices: HashMap<String, Voice> }
+pub struct Mixer { voices: HashMap<String, Voice>, screens: HashMap<String, Tune> }
 impl Mixer {
     /// An opened packet from someone, and its number in the order sent.
     pub fn packet(&mut self, who: &str, seq: u64, data: &[u8]) {
@@ -217,7 +218,10 @@ impl Mixer {
         for _ in 0..lost { if let Some(p) = v.dec.decode(None) { v.q.add(&p, v.dec.1); } }
         if let Some(p) = v.dec.decode(Some(data)) { v.q.add(&p, v.dec.1); }
     }
-    pub fn only(&mut self, who: &[String]) { self.voices.retain(|u, _| who.contains(u)); }
+    pub fn only(&mut self, who: &[String]) { self.voices.retain(|u, _| who.contains(u)); self.screens.retain(|u, _| who.contains(u)); }
+    /// A packet of a shared screen's sound, and when it's from.
+    pub fn screen(&mut self, who: &str, seq: u64, at: u64, data: &[u8]) { if !self.screens.contains_key(who) { let Some(t) = Tune::new() else { return }; self.screens.insert(who.into(), t); } self.screens.get_mut(who).unwrap().packet(seq, at, data, now_ms()); }
+    pub fn no_screen(&mut self, who: &str) { self.screens.remove(who); }
 
     /// The next 20 ms for the speakers, left and right side by side.
     pub fn next(&mut self) -> [i16; FRAME * 2] { self.at(Instant::now()) }
@@ -241,9 +245,85 @@ impl Mixer {
             } }
             v.q.skip(n);
         }
+        // Deafening is for voices: what you've chosen to watch keeps its sound.
+        for (who, t) in &mut self.screens {
+            let g = if GONE.load(Relaxed) { 0.0 } else { s.people.get(&format!("screen:{who}")).copied().unwrap_or(1.0) * s.output };
+            let f = t.next(who, now_ms());
+            for (m, v) in mix.iter_mut().zip(f) { *m += v * g; }
+        }
         mix.map(|v| v as i16)
     }
 }
+/// A shared screen's sound, in stereo, kept in step with its picture: held
+/// back until the picture's had time to get here too, by playing it a
+/// little faster or slower than it came (avsync.go).
+struct Tune {
+    dec: Decoder, seq: Option<u64>, stamps: Unwrap, buf: Vec<i16>, frac: f64,
+    /** When the first of `buf` is from, by the sharer's clock (ms). */ head: f64,
+    /** The soonest any's come after it was captured, over the last few seconds. */ soonest: Option<(f64, f64, f64)>,
+    /** How long after it's captured it's to be heard, and since when that's looked wrong. */ aim: f64, off: Option<f64>, fade: bool, /** Waiting till it's time. */ held: bool,
+}
+/// How long the speakers take, about (ms).
+const OUT: f64 = 45.0;
+impl Tune {
+    fn new() -> Option<Tune> { Some(Tune { dec: Decoder::new(2)?, seq: None, stamps: Unwrap::default(), buf: vec![], frac: 0.0, head: 0.0, soonest: None, aim: 0.0, off: None, fade: true, held: true }) }
+    fn packet(&mut self, seq: u64, at: u64, data: &[u8], now: f64) {
+        let lost = match self.seq { Some(s) if seq <= s && s - seq < 100 => return, Some(s) if seq > s && seq - s <= 6 => seq - s - 1, _ => 0 };
+        self.seq = Some(seq);
+        for _ in 0..lost { if let Some(p) = self.dec.decode(None) { self.buf.extend(p); } }
+        let Some(p) = self.dec.decode(Some(data)) else { return };
+        let from = self.stamps.ms(at, 48000.0);
+        let late = now - from;
+        self.soonest = Some(match self.soonest { None => (late, late, now), Some((_, w, t)) if now - t > 5000.0 => (w.min(late), late, now), Some((m, w, t)) => (m.min(late), w.min(late), t) });
+        let queued = self.buf.len() as f64 / 96.0;
+        if self.buf.is_empty() || (self.head + queued - from).abs() > 60.0 { self.head = from - queued; }
+        self.buf.extend(p);
+    }
+    fn drop(&mut self, frames: usize) { let n = (frames * 2).min(self.buf.len()); self.buf.drain(..n); self.head += (n / 2) as f64 / 48.0; }
+    /// How fast to play it; None: not yet.
+    fn rate(&mut self, who: &str, now: f64) -> Option<f64> {
+        if self.buf.len() > 48000 * 4 { self.drop(self.buf.len() / 2 - 96000); }
+        let (soonest, _, _) = self.soonest?;
+        // Room for an uneven connection, and for the picture; never more than a second.
+        let mut want = soonest + 100.0 + OUT;
+        if let Some(p) = super::video::picture_lag(who) { want = want.max(p + 20.0); }
+        want = want.min(soonest + 1000.0);
+        if self.aim == 0.0 || (want - self.aim).abs() > 1500.0 { (self.aim, self.off) = (want, None); }
+        else if (want - self.aim).abs() > 60.0 { if now - *self.off.get_or_insert(now) > 3000.0 { (self.aim, self.off) = (want, None); } } else { self.off = None; }
+        if self.buf.is_empty() { return Some(1.0); }
+        let at = now - self.head + OUT;
+        let mut by = at - self.aim;
+        super::video::heard(who, if by > 400.0 { self.aim } else { at });
+        if by > 0.0 && self.buf.len() / 2 < 48 * 40 { return Some(1.0); } // (hurrying would only run it dry)
+        if by > 400.0 { self.drop((by * 48.0) as usize); self.fade = true; by = 0.0; }
+        if by < if self.held { -8.0 } else { -150.0 } { (self.fade, self.held) = (true, true); return None; }
+        self.held = false;
+        Some(if by.abs() > 120.0 { 1.0 + 0.025 * by.signum() } else if by.abs() > 15.0 { 1.0 + by.clamp(-100.0, 100.0) / 10000.0 } else { 1.0 })
+    }
+    /// The next 20 ms.
+    fn next(&mut self, who: &str, now: f64) -> [f64; FRAME * 2] {
+        let mut out = [0f64; FRAME * 2];
+        let Some(rate) = self.rate(who, now) else { return out };
+        let (have, mut at, mut n) = (self.buf.len() / 2, self.frac, 0);
+        while n < FRAME {
+            let i = at as usize;
+            if i + 1 >= have { break; }
+            let t = at - i as f64;
+            for c in 0..2 { out[2 * n + c] = self.buf[2 * i + c] as f64 * (1.0 - t) + self.buf[2 * i + 2 + c] as f64 * t; }
+            n += 1;
+            at += rate;
+        }
+        let used = (at as usize).min(have);
+        self.drop(used);
+        self.frac = (at - used as f64).max(0.0);
+        // Eased in after a break, and out when it runs dry, so neither clicks.
+        let k = n.min(96);
+        if n > 0 && std::mem::take(&mut self.fade) { for i in 0..k { for c in 0..2 { out[2 * i + c] *= i as f64 / k as f64; } } }
+        if n < FRAME { for i in 0..k { for c in 0..2 { out[2 * (n - 1 - i) + c] *= i as f64 / k as f64; } } self.fade = true; }
+        out
+    }
+}
+
 impl Voice {
     /// Without the smoothing: skips ahead when it's got well behind.
     fn catch_up(&mut self, now: Instant) {
@@ -258,6 +338,22 @@ impl Voice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn with_the_picture() {
+        // Sound captured steadily arrives 30 ms later, unevenly; the picture takes 300.
+        let (mut t, mut e) = (Tune::new().unwrap(), Encoder::new().unwrap());
+        let p = e.encode(&tone(0, 200.0, 8000.0)).unwrap();
+        let base = 5000.0;
+        super::super::video::set_picture_lag("tess", base + 300.0);
+        let mut quiet = 0;
+        for n in 0..600u64 {
+            let now = base + 30.0 + n as f64 * 20.0;
+            if n % 2 == 1 { for m in [n - 1, n] { t.packet(m, m * 960, &p, now); } }
+            let f = t.next("tess", now);
+            if n > 50 { quiet += f.iter().all(|v| *v == 0.0) as u32; assert!((now - t.head - base + OUT - 320.0).abs() < 60.0, "{n}: heard {} ms after it was captured", now - t.head - base + OUT); }
+        }
+        assert_eq!(quiet, 0);
+    }
     use crate::call::codec::Encoder;
     use std::sync::Mutex;
     static ONE: Mutex<()> = Mutex::new(()); // (the settings are everyone's)

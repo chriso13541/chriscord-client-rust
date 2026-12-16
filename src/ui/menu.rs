@@ -33,8 +33,8 @@ pub fn line() -> Item { Item { kind: Kind::Line, ..it("", "", Act::None) } }
 pub fn head(t: impl Into<String>) -> Item { Item { kind: Kind::Head, ..it(t, "", Act::None) } }
 impl Item {
     fn danger(self) -> Item { Item { danger: true, ..self } }
-    fn off(self, off: bool) -> Item { Item { off, ..self } }
-    fn check(self, on: bool) -> Item { Item { check: Some(on), ..self } }
+    pub fn off(self, off: bool) -> Item { Item { off, ..self } }
+    pub fn check(self, on: bool) -> Item { Item { check: Some(on), ..self } }
 }
 pub fn say(what: &'static str, arg: impl Into<String>) -> Act { Act::Do(what, arg.into()) }
 
@@ -77,6 +77,8 @@ impl App {
         if let Some(Act::Profile(u)) = spot { let v = self.member_menu(&u); return self.show_menu(v, m); }
         let items = over.iter().find_map(|a| match a {
             Act::Focus(b) => Some(self.box_menu(*b)),
+            Act::Do(w, id) if w.starts_with("tile") => Some(self.stage_menu(Some(&if matches!(*w, "tile-watch" | "tile-unwatch" | "tile-hush") { format!(">{id}") } else { id.clone() }))),
+            Act::Do(w, _) if w.starts_with("stage") => Some(self.stage_menu(None)),
             Act::Voice(u) => if *u == self.me { self.toast("Your own volume is under Settings › Voice & Video › Input Volume"); Some(vec![]) } else { Some(self.voice_menu(u)) },
             Act::Member(u) => Some(self.member_menu(u)),
             Act::Fold(r) if self.roles.version >= 5 && self.can(perm::CHANNELS) => { let id = self.rooms.iter().find(|x| x.name == *r)?.id.clone(); Some(vec![it("Create Channel", "add", say("manage", format!("new-board {id}"))), it("Edit Category", "edit", say("manage", format!("edit-room {id}"))), it("Create Category", "add", say("manage", "new-room")), line(), it("Delete Category", "delete", say("manage", format!("drop-room {id}"))).danger()]) }
