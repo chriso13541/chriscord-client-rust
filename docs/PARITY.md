@@ -183,13 +183,15 @@ FFmpegs and 26 % for the app with its tile showing.
 
 ## How your screen's shared
 
-`src/share/` is the Go client's way of it, with its C as it is (`capture/`). FFmpeg takes the picture
+`src/share/` is the Go client's way of it, with its C (`capture/`). FFmpeg takes the picture
 and encodes it, like the camera's:
 
 - Windows: `ddagrab` for a screen and `gfxcapture` for a window. Where those don't work, GDI, with the
   pictures handed to FFmpeg through a pipe
 - Linux on X11: `x11grab`
-- Linux on Wayland: the desktop's own dialog (the ScreenCast portal), read from PipeWire, through a pipe
+- Linux on Wayland: the desktop's own dialog (the ScreenCast portal), read from PipeWire, through a pipe.
+  The desktop's asked for half as many pictures again as are sent, at most: otherwise it copies one off the
+  graphics card for every refresh of the screen, which a game pays for
 
 The smaller version is a second FFmpeg that only runs while someone wants it. The sound is everything
 the computer plays but this app: on Windows by leaving the app's process out, on Linux by taking the

@@ -430,20 +430,35 @@ pwcap *pwcap_open(int fd, uint32_t node, int fps, char *err, int errlen) {
 	}
 	pw.pw_stream_add_listener(c->stream, &c->listener, &stream_events, c);
 
-	uint8_t buf[1024];
+	// The desktop copies each picture off the graphics card while whatever's
+	// on screen waits, and without a limit it does so as often as the screen
+	// refreshes: 165 times a second, for a share of 30. Half as many again as
+	// are sent is enough for every one to be a new one, whatever the refresh
+	// rate. The second offer, without the limit, is for a desktop that
+	// doesn't know it.
+	uint8_t buf[2048];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof buf);
-	const struct spa_pod *params[1];
-	params[0] = spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
-		SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
-		SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-		SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
-			SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA),
-		SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(
-			&SPA_RECTANGLE(1920, 1080), &SPA_RECTANGLE(1, 1), &SPA_RECTANGLE(16384, 16384)),
-		SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(
-			&SPA_FRACTION((uint32_t)fps, 1), &SPA_FRACTION(0, 1), &SPA_FRACTION(360, 1)));
+	const struct spa_pod *params[2];
+	struct spa_fraction most = SPA_FRACTION((uint32_t)(fps + fps / 2), 1);
+	for (int i = 0; i < 2; i++) {
+		struct spa_pod_frame f;
+		spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+		spa_pod_builder_add(&b,
+			SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+			SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+			SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
+				SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA),
+			SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(
+				&SPA_RECTANGLE(1920, 1080), &SPA_RECTANGLE(1, 1), &SPA_RECTANGLE(16384, 16384)),
+			SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(
+				&SPA_FRACTION((uint32_t)fps, 1), &SPA_FRACTION(0, 1), &SPA_FRACTION(360, 1)), 0);
+		if (i == 0)
+			spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(
+				&most, &SPA_FRACTION(1, 1), &most), 0);
+		params[i] = spa_pod_builder_pop(&b, &f);
+	}
 	int res = pw.pw_stream_connect(c->stream, PW_DIRECTION_INPUT, node,
-		PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, 1);
+		PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, 2);
 	pw.pw_thread_loop_unlock(c->loop);
 	if (res < 0) {
 		snprintf(err, errlen, "couldn't open the screen's PipeWire stream (%s)", strerror(-res));
