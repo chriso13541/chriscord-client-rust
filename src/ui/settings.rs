@@ -1056,10 +1056,11 @@ impl App {
     fn page_system(&mut self, p: &mut Pen) {
         self.h2(p, "System");
         self.tag(p, "Startup");
-        self.hinted(p, "Open Chriscord when you sign in", prefs::starts_up(), "sys-startup", "Opens this program, the Rust client. The Go client has its own switch, so you can have either, both or neither. It’s in your desktop's autostart settings too.");
+        self.hinted(p, "Open Chriscord when you sign in", prefs::starts_up(), "sys-startup", &format!("Opens this program, the Rust client. The Go client has its own switch, so you can have either, both or neither. It’s in {} too.", if cfg!(windows) { "Task Manager’s Startup apps" } else { "your desktop’s autostart settings" }));
+        self.hinted(p, "Start minimized", prefs::window().b("start_minimized"), "sys-start-min", "When Chriscord opens at sign-in, it starts in the tray (or minimized to the taskbar, without Minimize to tray) instead of popping up.");
         self.tag(p, "Window");
-        self.say(p, "Minimizing to the tray and starting minimized are only on Windows for now, in the Go client too.");
-        p.y += 20.0;
+        if tray::there() && self.win.can_hide() { self.hinted(p, "Minimize to tray", prefs::window().b("minimize_to_tray"), "sys-tray", "Closing the window keeps Chriscord running, with an icon by the clock: click it to open Chriscord again, right-click it to quit. You stay in your call; out of one, you show as offline until you open it again."); }
+        else { self.say(p, if cfg!(target_os = "linux") { "Minimize to tray isn’t available: this desktop doesn’t show tray icons. (On GNOME, the AppIndicator extension adds them.)" } else { "Minimize to tray is only on Windows and Linux for now." }); p.y += 20.0; }
         self.tag(p, "Activity");
         self.hinted(p, "Show what game you’re playing", games::sharing(), "sys-game", "Shows “Playing …” by your name while a game is open. Only games count — installed through Steam and Proton, Heroic or Legendary (Epic and GOG), Minecraft, or a few well-known ones — never your browser or other apps.");
         let now = self.game.clone();
@@ -1367,6 +1368,15 @@ impl App {
             "kb-drop" => { self.s().rec = None; self.win.raw = false; let i: usize = arg.parse().unwrap_or(usize::MAX); let mut b = self.binds(); if i < b.len() { b.remove(i); } self.set_binds(b); }
             // System, search
             "sys-startup" => { let x = prefs::set_starts_up(!prefs::starts_up()); self.kept(x); }
+            "sys-start-min" | "sys-tray" => {
+                let k = if what == "sys-tray" { "minimize_to_tray" } else { "start_minimized" };
+                let on = !prefs::window().b(k);
+                let x = prefs::change_window(|w| { w.set(k, on); });
+                if what == "sys-tray" && x.is_ok() { tray::show(on); }
+                // (An entry made before it said that's what it's for.)
+                let x = x.and_then(|_| if what == "sys-start-min" && on && prefs::starts_up() { prefs::set_starts_up(true) } else { Ok(()) });
+                self.kept(x);
+            }
             "sys-game" => { let on = !games::sharing(); let x = prefs::change_window(|w| { w.set("share_game", on); }); self.kept(x); self.look_for_games(); }
             "sys-ask" => { let x = prefs::set_ask_where(!prefs::ask_where()); self.kept(x); }
             "dl-change" => self.choose(pick::What::Folder, "folder"),

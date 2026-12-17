@@ -323,3 +323,93 @@ impl App {
     }
 }
 fn spoilers() -> std::path::PathBuf { util::config_dir().join("chriscord_rust_spoilers.json") }
+
+// ── The window between runs, and the tray ────────────────────────────────────
+
+/// How it opens: at sign-in, minimised or in the tray if that's been asked.
+/// The second says the tray's icon is wanted at all.
+pub fn starting() -> (win::Start, bool) {
+    let w = crate::prefs::window();
+    let tray = w.b("minimize_to_tray");
+    (if !w.b("start_minimized") || !crate::once::at_sign_in() { win::Start::Shown } else if tray && !cfg!(target_os = "macos") { win::Start::Hidden } else { win::Start::Minimised }, tray)
+}
+/// Where the window was last; or the Go client's, the first time.
+pub fn was_at(own: &Json) -> Option<win::Place> {
+    let read = |j: &Json| {
+        let n = |k: &str| j.i(k) as i32;
+        let (w, h) = (n("right").checked_sub(n("left"))?, n("bottom").checked_sub(n("top"))?);
+        ((200..20_000).contains(&w) && (200..20_000).contains(&h)).then(|| win::Place { x: n("left"), y: n("top"), w: w as u32, h: h as u32, max: j.b("maximized") })
+    };
+    read(own.get("placement")).or_else(|| read(crate::prefs::window().get("placement")))
+}
+
+impl App {
+    pub fn tray_start(&mut self, on: bool) {
+        let post = self.post.clone();
+        tray::start(Arc::new(move |s| post(Note::Tray(s))));
+        #[cfg(unix)]
+        { let post = self.post.clone(); crate::once::listen(move || post(Note::Tray(tray::Said::Open))); }
+        if on { tray::show(true); }
+        if self.win.hidden && !self.win.can_hide() { self.win.reveal(); self.win.minimise(); }
+        self.unseen = self.win.hidden;
+    }
+    /// Whether closing the window leaves it running.
+    pub fn to_tray(&self) -> bool { tray::there() && self.win.can_hide() && crate::prefs::window().b("minimize_to_tray") }
+    pub fn tray_said(&mut self, s: tray::Said) {
+        match s { tray::Said::Open => self.show_window(), tray::Said::Quit => self.quit(), tray::Said::Changed => {} }
+    }
+    /// To the tray. Out of a call the server's signed off from, so you show
+    /// as offline; the window coming back connects again.
+    pub fn hide(&mut self) {
+        self.keep_place();
+        self.menu = None;
+        self.win.hide();
+        if self.screen == Screen::Chat && self.call.is_none() {
+            let key = self.servers.iter().find(|s| s.domain == self.domain).map(|s| s.key.clone()).unwrap_or_default();
+            self.x.signed_off = Some((self.domain.clone(), key));
+            self.send(Cmd::Disconnect);
+        }
+    }
+    pub fn show_window(&mut self) {
+        self.win.reveal();
+        self.x.lost = None;
+        if let Some((domain, key)) = self.x.signed_off.take().filter(|_| self.screen == Screen::Servers && self.joining.is_empty()) {
+            self.joining = domain.clone();
+            self.send(Cmd::Connect { domain, key });
+        }
+    }
+    /// Ends it, whatever closing the window does: for the tray's Quit, and
+    /// anything that has to start it again. Says goodbye first, so the server
+    /// doesn't wait for us.
+    pub fn quit(&mut self) -> ! {
+        self.keep_place();
+        tray::remove();
+        if self.call.is_some() { self.send(Cmd::Leave); }
+        self.send(Cmd::Disconnect);
+        std::thread::sleep(Duration::from_millis(if self.screen == Screen::Chat || self.call.is_some() { 120 } else { 0 }));
+        std::process::exit(0)
+    }
+    pub fn tray_tick(&mut self) {
+        if self.win.moved && self.x.kept_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) { self.keep_place(); }
+        // Hidden, and nothing to open it with (the panel may still be
+        // starting, or starting again): on the taskbar, if that lasts.
+        if !self.win.hidden || tray::there() { self.x.lost = None; return; }
+        if self.x.lost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(20) { self.show_window(); self.win.minimise(); }
+    }
+    fn keep_place(&mut self) {
+        self.x.kept_at = Some(Instant::now());
+        let Some(p) = self.win.placed() else { return };
+        let j = crate::jobj! { "left": p.x as i64, "top": p.y as i64, "right": p.x as i64 + p.w as i64, "bottom": p.y as i64 + p.h as i64, "maximized": p.max };
+        if *self.prefs.get("placement") == j { return; }
+        self.prefs.set("placement", j);
+        let _ = util::write_atomic(&prefs_path(), self.prefs.pretty().as_bytes());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn places() {
+    let j = |s: &str| Json::parse(s).unwrap();
+    let p = was_at(&j(r#"{"placement":{"left":-1900,"top":40,"right":-700,"bottom":840,"maximized":true}}"#)).unwrap();
+    assert_eq!(p, win::Place { x: -1900, y: 40, w: 1200, h: 800, max: true });
+}

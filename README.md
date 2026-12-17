@@ -81,6 +81,7 @@ It has pictures, pins, stickers, a pretend plugin and 1,200 old messages to sear
                      the call out of its sound); capture/ has the C they use
     src/lanes.rs     encrypted connections to plugins
     src/official.rs  whether a server runs an official version (assets/server-commits.txt)
+    src/once.rs      one copy at a time; ui/tray.rs: the icon by the clock
     src/pdf.rs       PDFs, drawn by a second copy of this program; outbox.rs: messages waiting on files
     src/search.rs    reading a search, and matching messages to it; preview.rs: link previews
     src/bots.rs      making bots; games.rs: "Playing …"

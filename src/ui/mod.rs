@@ -34,7 +34,7 @@ mod signin;
 mod spell;
 mod stage;
 mod suggest; mod textfile;
-mod theme;
+mod theme; pub mod tray;
 mod win;
 
 use crate::account::{Server, Summary};
@@ -94,7 +94,7 @@ pub enum Note { Engine(Ev), /** What's in a file that can be played (or how it l
     Chosen(&'static str, Result<Option<std::path::PathBuf>, String>),
     Devices([Vec<(String, String)>; 3]), Encoder(bool, Result<bool, String>), Programs(Vec<(String, String)>), /** What your camera can do. */ Camera(camera::Known), /** What there is to share. */ Sources(Result<Vec<crate::share::Source>, String>),
     /// A background picture, softened and ready.
-    Backdrop(u64, Option<Image>), /** Bound keys that are down, in any window. */ Keys(HashSet<String>), Unpacked(motion::Slot, Option<Image>),
+    Backdrop(u64, Option<Image>), /** The tray's icon, or another copy being started. */ Tray(tray::Said), /** Bound keys that are down, in any window. */ Keys(HashSet<String>), Unpacked(motion::Slot, Option<Image>),
     /// A text file, read (or that it isn't one); something from a PDF that's open, and whether it's the viewer's.
     Text(String, Option<textfile::Doc>), Pdf(String, bool, crate::pdf::Said) }
 
@@ -224,14 +224,15 @@ fn prefs_path() -> std::path::PathBuf { util::config_dir().join("chriscord_rust.
 
 pub fn run() -> Result<(), String> {
     wear(&DEFAULT);
-    let win = Window::open(1280, 800)?;
+    let prefs = std::fs::read_to_string(prefs_path()).ok().and_then(|s| Json::parse(&s)).unwrap_or_default();
+    let (start, in_tray) = everyday::starting();
+    let win = Window::open(1280, 800, everyday::was_at(&prefs), start)?;
     let wake = win.waker();
     let queue = Arc::new(Mutex::new(VecDeque::new()));
     let post = { let (q, w) = (queue.clone(), wake.clone()); move |e: Note| { q.lock().unwrap().push_back(e); w.wake(); } };
     let engine = { let p = post.clone(); move |e: Ev| p(Note::Engine(e)) };
     let _ = EMIT.set(Box::new(engine.clone()));
     let core = session::start(Box::new(engine));
-    let prefs = std::fs::read_to_string(prefs_path()).ok().and_then(|s| Json::parse(&s)).unwrap_or_default();
     let boxes = [(Box_::Pass, true, false), (Box_::Name, false, false), (Box_::New, true, false), (Box_::Again, true, false), (Box_::Addr, false, false), (Box_::Key, true, false), (Box_::Compose, false, true), (Box_::Edit, false, true), (Box_::Find, false, false), (Box_::Search, false, false)];
     let mut a = App {
         win, g: Gfx::new(), core, screen: Screen::Gate, dialog: None, dirty: true, zoom: (prefs.i("zoom") as f64 / 100.0).clamp(0.5, 3.0), mouse: (-1.0, -1.0), hits: vec![], hover: vec![], held: None,
@@ -246,6 +247,7 @@ pub fn run() -> Result<(), String> {
     };
     if prefs.i("zoom") == 0 { a.zoom = 1.0; }
     signin::find_out();
+    a.tray_start(in_tray);
     a.prefs = prefs;
     a.hear();
     let timing = std::env::var_os("CHRISCORD_TIMING").is_some();
@@ -295,6 +297,7 @@ impl App {
     fn caret(&self) -> bool { self.active && (!self.blinking() || self.last_key.elapsed().as_millis() / 530 % 2 == 0) }
     fn next_wake(&self) -> i32 {
         if self.dirty { return self.frame_left(); }
+        if self.win.hidden && !tray::there() { return 1000; }
         let more = self.extra_wake().unwrap_or(i32::MAX).min(self.call_wake().unwrap_or(i32::MAX)).min(self.list_wake().unwrap_or(i32::MAX));
         let w = self.own_wake();
         if w < 0 { if more == i32::MAX { -1 } else { more } } else { w.min(more) }
@@ -310,6 +313,7 @@ impl App {
     }
     fn timers(&mut self) {
         self.pdf_closed();
+        self.tray_tick();
         if self.x.picking { self.pick_tick(); }
         self.media_tick();
         self.extra_timers();
@@ -343,6 +347,7 @@ impl App {
             Note::Preview(id, p) => self.previewed(id, p),
             Note::Chosen(then, r) => self.chosen_file(then, r),
             Note::Keys(k) => self.keys_held(k),
+            Note::Tray(t) => self.tray_said(t),
             Note::Devices(d) => if let Some(s) = &mut self.set { s.devices = d; },
             Note::Encoder(f, n) => if let Some(s) = &mut self.set { (s.ffmpeg, s.nvenc) = (f, Some(n)); },
             Note::Sources(r) => self.share_found(r),
@@ -1054,11 +1059,7 @@ impl App {
             Act::Edge(d) => self.win.drag(d),
             Act::Min => self.win.minimise(),
             Act::Max => self.win.toggle_max(),
-            Act::Close => { // say goodbye first, so the server doesn't wait for us
-                self.send(Cmd::Disconnect);
-                std::thread::sleep(Duration::from_millis(if self.screen == Screen::Chat { 120 } else { 0 }));
-                std::process::exit(0)
-            }
+            Act::Close => if self.to_tray() { self.hide() } else { self.quit() },
             Act::Pick(s) => { self.picked = s; self.error.clear(); self.focus(Some(Box_::Pass)); }
             Act::Gate(g) => self.show_gate(g),
             Act::GateGo => self.gate_go(),

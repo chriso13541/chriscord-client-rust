@@ -45,6 +45,13 @@ pub enum Input {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cursor { Arrow, Hand, Text, EdgeX, EdgeY, Corner, Hidden }
 
+/// Where a window is: its place and size when it isn't maximised, in the screen's own pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place { pub x: i32, pub y: i32, pub w: u32, pub h: u32, pub max: bool }
+/// How it opens. (Hidden: there's only the tray's icon.)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Start { Shown, Minimised, Hidden }
+
 type Pane = softbuffer::Surface<Rc<winit::window::Window>, Rc<winit::window::Window>>;
 
 pub struct Window {
@@ -53,6 +60,8 @@ pub struct Window {
     ev: Option<EventLoop<()>>, win: Rc<winit::window::Window>, pane: Pane, clip: Option<arboard::Clipboard>,
     pub pw: i32, pub ph: i32, pub dpi: f64, cursor: Cursor, pub maximised: bool, pub raw: bool,
     mods: Mods, at: (f64, f64), out: Vec<Input>, dropped: Vec<PathBuf>,
+    /// In the tray; to be maximised when it's back; where it is, and whether it's been moved since that was looked at.
+    pub hidden: bool, to_max: bool, place: Option<Place>, pub moved: bool,
     /// What's in the window now, to send only what's changed.
     shown: Vec<u32>,
 }
@@ -62,7 +71,7 @@ pub struct Window {
 pub struct Wake(Arc<EventLoopProxy<()>>);
 impl Wake { pub fn wake(&self) { let _ = self.0.send_event(()); } }
 
-struct Opening { size: (i32, i32), got: Option<Result<(Rc<winit::window::Window>, Pane), String>> }
+struct Opening { size: (i32, i32), place: Option<Place>, start: Start, got: Option<Result<(Rc<winit::window::Window>, Pane), String>> }
 impl ApplicationHandler for Opening {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.got.is_some() { return; }
@@ -73,11 +82,20 @@ impl ApplicationHandler for Opening {
         let a = { use winit::platform::x11::WindowAttributesExtX11; a.with_name("Chriscord-rust", "chriscord-rust") };
         #[cfg(windows)]
         let a = { use winit::platform::windows::WindowAttributesExtWindows; a.with_undecorated_shadow(true) };
+        // Only where there's still a screen to show it, and a piece to hold it by.
+        self.place = self.place.filter(|p| el.available_monitors().any(|m| { let (a, s) = (m.position(), m.size()); p.x + p.w as i32 > a.x + 80 && p.x + 80 < a.x + s.width as i32 && p.y >= a.y - 10 && p.y + 40 < a.y + s.height as i32 }));
+        let a = if let Some(p) = self.place { a.with_position(winit::dpi::PhysicalPosition::new(p.x, p.y)).with_inner_size(winit::dpi::PhysicalSize::new(p.w, p.h)) } else { a };
         self.got = Some((|| {
             let w = Rc::new(el.create_window(a).map_err(|e| e.to_string())?);
             let c = softbuffer::Context::new(w.clone()).map_err(|e| e.to_string())?;
             let p = softbuffer::Surface::new(&c, w.clone()).map_err(|e| e.to_string())?;
-            w.set_visible(true);
+            let max = self.place.is_some_and(|p| p.max);
+            if self.start != Start::Hidden {
+                if cfg!(windows) && self.start == Start::Minimised { w.set_minimized(true); }
+                w.set_visible(true);
+                if max && self.start == Start::Shown { w.set_maximized(true); }
+                if self.start == Start::Minimised { w.set_minimized(true); }
+            }
             w.set_ime_allowed(true);
             Ok((w, p))
         })());
@@ -86,16 +104,17 @@ impl ApplicationHandler for Opening {
 }
 
 impl Window {
-    pub fn open(w: i32, h: i32) -> Result<Window, String> {
+    pub fn open(w: i32, h: i32, place: Option<Place>, start: Start) -> Result<Window, String> {
         let mut b = EventLoop::builder();
         #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_some() && std::env::var_os("CHRISCORD_WAYLAND").is_none() { use winit::platform::x11::EventLoopBuilderExtX11; b.with_x11(); }
         let mut ev = b.build().map_err(|e| format!("couldn't open a window: {e}"))?;
-        let mut o = Opening { size: (w, h), got: None };
+        let mut o = Opening { size: (w, h), place, start, got: None };
         for _ in 0..200 { ev.pump_app_events(Some(Duration::from_millis(10)), &mut o); if o.got.is_some() { break; } }
+        let place = o.place;
         let (win, pane) = o.got.unwrap_or(Err("the desktop didn't answer".into())).map_err(|e| format!("couldn't open a window: {e}"))?;
         let s = win.inner_size();
-        Ok(Window { pw: s.width.max(1) as i32, ph: s.height.max(1) as i32, dpi: win.scale_factor(), rate: Self::rate(&win), took: 0.0, maximised: win.is_maximized(), ev: Some(ev), win, pane, clip: None, cursor: Cursor::Arrow, raw: false, mods: Mods::default(), at: (-1.0, -1.0), out: vec![], dropped: vec![], shown: vec![] })
+        Ok(Window { pw: s.width.max(1) as i32, ph: s.height.max(1) as i32, dpi: win.scale_factor(), rate: Self::rate(&win), took: 0.0, maximised: win.is_maximized(), ev: Some(ev), win, pane, clip: None, cursor: Cursor::Arrow, raw: false, mods: Mods::default(), at: (-1.0, -1.0), out: vec![], dropped: vec![], shown: vec![], hidden: start == Start::Hidden, to_max: start != Start::Shown && place.is_some_and(|p| p.max), place, moved: false })
     }
     pub fn waker(&self) -> Wake { Wake(Arc::new(self.ev.as_ref().unwrap().create_proxy())) }
 
@@ -163,6 +182,54 @@ impl Window {
     /// All of the screen it's on, or back to how it was.
     pub fn fullscreen(&self, on: bool) { self.win.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None))); }
     pub fn minimise(&self) { self.win.set_minimized(true); }
+    /// Whether it can be hidden: Wayland itself has no way to.
+    pub fn can_hide(&self) -> bool { use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle}; !self.win.window_handle().is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_))) }
+    /// Out of sight, with only the tray's icon left.
+    pub fn hide(&mut self) {
+        self.placed();
+        self.to_max = self.win.is_maximized();
+        self.hidden = true;
+        self.win.set_visible(false);
+        self.out.push(Input::Unseen(true));
+    }
+    /// Back, as it was, and in front of the others.
+    pub fn reveal(&mut self) {
+        let was = std::mem::take(&mut self.hidden);
+        if was {
+            self.win.set_visible(true);
+            // (Desktops put a window that's back wherever they like.)
+            if let (false, Some(p)) = (cfg!(windows), self.place) { self.win.set_outer_position(winit::dpi::PhysicalPosition::new(p.x, p.y)); }
+            self.shown.clear();
+        }
+        if self.win.is_minimized() != Some(false) { self.win.set_minimized(false); }
+        if std::mem::take(&mut self.to_max) { self.win.set_maximized(true); }
+        self.win.focus_window();
+        #[cfg(target_os = "linux")]
+        self.to_front();
+        self.out.extend([Input::Unseen(false), Input::Redraw]);
+    }
+    /// winit asks as a program would, which KDE may answer with only a
+    /// flashing taskbar. This asks as the taskbar does: it's been clicked.
+    #[cfg(target_os = "linux")]
+    fn to_front(&self) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::{connection::Connection, protocol::xproto::*};
+        let Some(RawWindowHandle::Xlib(h)) = self.win.window_handle().ok().map(|h| h.as_raw()) else { return };
+        let Ok((c, n)) = x11rb::connect(None) else { return };
+        let Some(a) = c.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok().and_then(|a| a.reply().ok()) else { return };
+        let _ = c.send_event(false, c.setup().roots[n].root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ClientMessageEvent::new(32, h.window as u32, a.atom, [2u32, 0, 0, 0, 0]));
+        let _ = c.flush();
+    }
+    /// Where it is, to open there again. (Maximised, minimised or hidden, it
+    /// keeps where it was before.)
+    pub fn placed(&mut self) -> Option<Place> {
+        self.moved = false;
+        if self.hidden || self.win.fullscreen().is_some() || self.win.is_minimized() == Some(true) { return self.place; }
+        let max = self.win.is_maximized();
+        if max { if let Some(p) = &mut self.place { p.max = true; } return self.place; }
+        if let Ok(at) = self.win.outer_position() { let s = self.win.inner_size(); if s.width >= 200 && s.height >= 200 { self.place = Some(Place { x: at.x, y: at.y, w: s.width, h: s.height, max: false }); } }
+        self.place
+    }
     pub fn toggle_max(&self) { self.win.set_maximized(!self.win.is_maximized()); }
     pub fn attention(&self) { self.win.request_user_attention(Some(UserAttentionType::Informational)); }
     /// Where what's being typed goes, for input methods to put their list by.
@@ -191,7 +258,10 @@ impl Window {
         if let winit::platform::pump_events::PumpStatus::Exit(_) = ev.pump_app_events(d, self) { self.out.push(Input::Close); }
         self.ev = Some(ev);
         if !self.dropped.is_empty() { self.out.push(Input::DragOver(false)); let f = std::mem::take(&mut self.dropped); self.out.push(Input::Files(f)); }
-        std::mem::take(&mut self.out)
+        let mut all = std::mem::take(&mut self.out);
+        // (Going, it can still say it's seen.)
+        if self.hidden { for i in &mut all { if matches!(i, Input::Unseen(_) | Input::Redraw) { *i = Input::Unseen(true); } } }
+        all
     }
 }
 
@@ -204,13 +274,14 @@ impl ApplicationHandler for Window {
             WindowEvent::RedrawRequested => { self.shown.clear(); self.out.push(Input::Unseen(false)); self.out.push(Input::Redraw); }
             WindowEvent::Occluded(o) => self.out.push(Input::Unseen(o)),
             WindowEvent::Resized(s) => {
+                self.moved = true;
                 // (What Windows makes of a minimised one.)
                 if cfg!(windows) { self.out.push(Input::Unseen(s.width == 0 || s.height == 0)); }
                 if (s.width as i32, s.height as i32) != (self.pw, self.ph) && s.width > 0 && s.height > 0 { (self.pw, self.ph) = (s.width as i32, s.height as i32); self.out.push(Input::Resized); }
                 let m = self.win.is_maximized();
                 if m != self.maximised { self.maximised = m; self.out.push(Input::Maximised(m)); }
             }
-            WindowEvent::Moved(_) => self.rate = Self::rate(&self.win),
+            WindowEvent::Moved(_) => { self.rate = Self::rate(&self.win); self.moved = true; }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => { self.dpi = scale_factor; self.rate = Self::rate(&self.win); self.out.push(Input::Resized); }
             // (X11 doesn't say it's been minimised. One that's in front is always
             // taken to be seen: better to draw for nobody than not to draw.)

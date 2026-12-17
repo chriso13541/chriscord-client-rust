@@ -3,6 +3,7 @@
 fn main() {
     ffmpeg();
     capture();
+    icon();
     println!("cargo:rerun-if-changed=rnnoise");
     let c = ["celt_lpc", "denoise", "kiss_fft", "nnet", "nnet_default", "parse_lpcnet_weights", "pitch", "rnn", "rnnoise_data", "rnnoise_tables"];
     // (It's part of what's heard every 10 ms: never unoptimised.)
@@ -28,6 +29,15 @@ fn capture() {
         }
         "linux" => cc::Build::new().files(["capture/nv12.c", "capture/pwcapture_linux.c"]).include("capture/include").define("_REENTRANT", None).opt_level(2).warnings(false).compile("capture"),
         _ => {}
+    }
+}
+
+/// Chriscord's icon in the Windows program: what Explorer, the taskbar and
+/// Task Manager show. Without the tool for that it's built without.
+fn icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|o| o == "windows") {
+        println!("cargo:rerun-if-changed=assets/icon.ico");
+        if let Err(e) = embed_resource::compile("assets/windows.rc", embed_resource::NONE).manifest_optional() { println!("cargo:warning=no icon in the program: {e}"); }
     }
 }
 

@@ -70,17 +70,54 @@ pub fn set_downloads(dir: Option<&Path>) -> Res<()> { change(&file("downloads.js
 
 // ── Opening at sign-in ───────────────────────────────────────────────────────
 
+/// The launcher that installed this copy and keeps it up to date, if one did:
+/// …/app/<this>, next to …/Chriscord and …/state.json. Started at sign-in
+/// instead of this, it's up to date when it opens. (The Go client's layout.)
+pub fn launcher() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.canonicalize().unwrap_or(exe.clone()).parent()?.to_path_buf();
+    if !dir.file_name()?.eq_ignore_ascii_case("app") { return None; }
+    // (As it was started: Windows' own long form of a path isn't for showing.)
+    let up = exe.parent()?.parent()?;
+    let l = up.join(if cfg!(windows) { "Chriscord.exe" } else { "Chriscord" });
+    (l.is_file() && up.join("state.json").is_file()).then_some(l)
+}
+/// What to start at sign-in, and whether it can be told that's what it's for.
+fn target() -> Res<(PathBuf, bool)> { match launcher() { Some(l) => Ok((l, false)), None => Ok((std::env::current_exe().map_err(|e| e.to_string())?, true)) } }
+
 #[cfg(windows)]
 mod startup {
     use super::*;
-    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// Where Task Manager keeps what's been switched off there: its first byte is odd.
+    const OFF: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     const NAME: &str = "Chriscord Rust";
-    fn reg(a: &[&str]) -> bool { util::quiet(std::process::Command::new("reg").args(a)).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) }
-    pub fn starts_up() -> bool { reg(&["query", KEY, "/v", NAME]) }
+    const USER: isize = 0x80000001u32 as i32 as isize;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(k: isize, sub: *const u16, name: *const u16, f: u32, kind: *mut u32, d: *mut u8, n: *mut u32) -> i32;
+        fn RegSetKeyValueW(k: isize, sub: *const u16, name: *const u16, kind: u32, d: *const u8, n: u32) -> i32;
+        fn RegDeleteKeyValueW(k: isize, sub: *const u16, name: *const u16) -> i32;
+    }
+    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+    /// The start of a value: 2 is text, 8 is bytes.
+    fn get(key: &str, f: u32) -> Option<Vec<u8>> {
+        let (mut b, mut n) = (vec![0u8; 4096], 4096);
+        if unsafe { RegGetValueW(USER, wide(key).as_ptr(), wide(NAME).as_ptr(), f, std::ptr::null_mut(), b.as_mut_ptr(), &mut n) } != 0 { return None; }
+        b.truncate(n as usize);
+        Some(b)
+    }
+    fn drop_(key: &str) -> i32 { unsafe { RegDeleteKeyValueW(USER, wide(key).as_ptr(), wide(NAME).as_ptr()) } }
+    pub fn starts_up() -> bool { get(RUN, 2).is_some() && !get(OFF, 8).is_some_and(|b| b.first().is_some_and(|b| b & 1 == 1)) }
     pub fn set_starts_up(on: bool) -> Res<()> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let ok = if on { reg(&["add", KEY, "/v", NAME, "/d", &format!("\"{}\"", exe.display()), "/f"]) } else { !starts_up() || reg(&["delete", KEY, "/v", NAME, "/f"]) };
-        if ok { Ok(()) } else { Err("Windows didn't take that".into()) }
+        let e = if on {
+            let (exe, say) = target()?;
+            let v = wide(&format!("\"{}\"{}", exe.display(), if say { " --startup" } else { "" }));
+            unsafe { RegSetKeyValueW(USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), 1, v.as_ptr() as *const u8, (v.len() * 2) as u32) }
+        } else { drop_(RUN) };
+        drop_(OFF);
+        // (2: there wasn't one.)
+        if e == 0 || !on && e == 2 { Ok(()) } else { Err(format!("Windows didn't take that ({})", std::io::Error::from_raw_os_error(e))) }
     }
 }
 #[cfg(target_os = "macos")]
@@ -90,7 +127,8 @@ mod startup {
     pub fn starts_up() -> bool { file().exists() }
     pub fn set_starts_up(on: bool) -> Res<()> {
         if !on { return match std::fs::remove_file(file()) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()), _ => Ok(()) }; }
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
+        let (exe, say) = target()?;
+        let exe = exe.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;") + if say { "</string><string>--startup" } else { "" };
         util::write_atomic(&file(), format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>app.chriscord.rust</string><key>ProgramArguments</key><array><string>{exe}</string></array><key>RunAtLoad</key><true/></dict></plist>\n").as_bytes())
     }
 }
@@ -105,11 +143,12 @@ mod startup {
     }
     pub fn set_starts_up(on: bool) -> Res<()> {
         if !on { return match std::fs::remove_file(autostart()) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()), _ => Ok(()) }; }
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let (exe, say) = target()?;
         // Escaped twice: once for the Exec line, once for the file.
         let mut q = String::from("\"");
         for c in exe.to_string_lossy().chars() { match c { '\\' => q += r"\\\\", '"' | '`' | '$' => { q += r"\\"; q.push(c); } '%' => q += "%%", c => q.push(c) } }
         q.push('"');
+        if say { q += " --startup"; }
         util::write_atomic(&autostart(), format!("[Desktop Entry]\nType=Application\nName=Chriscord Rust\nComment=Voice and text chat\nExec={q}\nIcon=chriscord\nStartupWMClass=chriscord-rust\nTerminal=false\nX-GNOME-Autostart-enabled=true\n").as_bytes())
     }
 }

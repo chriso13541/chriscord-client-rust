@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console behind the window
 
-mod official; mod outbox; mod pdf; mod account; mod call; mod crypto; mod e2ee; mod bots;
+mod official; mod once; mod outbox; mod pdf; mod account; mod call; mod crypto; mod e2ee; mod bots;
 mod cloud;
 mod files;
 mod games;
@@ -228,7 +228,10 @@ fn main() {
         Some("--pick-files") => std::process::exit(ui::pick::child(&std::env::args().skip(2).collect::<Vec<_>>())),
         Some("--draw-pdf") => pdf::helper(),
         Some("--version") => println!("chriscord-client-rust {}", env!("CARGO_PKG_VERSION")),
-        Some(a) => { eprintln!("unknown option {a} (there's --cli and --version)"); std::process::exit(2) }
-        None => if let Err(e) = ui::run() { eprintln!("{e}"); std::process::exit(1) },
+        // For an uninstaller: takes out "Open Chriscord when you sign in".
+        Some("--remove-startup") => { let _ = prefs::set_starts_up(false); }
+        Some(a) if a != "--startup" => { eprintln!("unknown option {a} (there's --cli and --version)"); std::process::exit(2) }
+        _ if once::other() => eprintln!("already open: that window's been brought to the front"),
+        _ => if let Err(e) = ui::run() { eprintln!("{e}"); std::process::exit(1) },
     }
 }

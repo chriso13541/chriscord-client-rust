@@ -43,6 +43,7 @@ pub struct Extra {
     pub sent: everyday::Sent, /** What was pasted, and where. */ pub paste: Option<(String, usize)>,
     /// Servers as they were left; one being dragged, and where each is on its way to its place.
     pub views: HashMap<String, everyday::View>, pub carry: Option<everyday::Carry>, pub slots: HashMap<(bool, String), (f64, Instant)>,
+    /** Signed off as it went to the tray: from where, to go back; and since when it's been hidden with no tray there. */ pub signed_off: Option<(String, String)>, pub lost: Option<std::time::Instant>, /** When where the window is was last kept. */ pub kept_at: Option<std::time::Instant>,
     pub manage: manage::Manage, /** A channel being dragged, where each is drawn, and how far down they're scrolled (and can be). */ pub drag: Option<manage::Drag>, pub chan_spots: Vec<manage::Spot>, pub side: (f64, f64),
     /// The panel whose edge is being dragged, from where, and how wide it was; how wide they are.
     pub sizing: Option<(&'static str, f64, f64)>, pub edge_at: Option<(&'static str, Instant)>, pub widths: (f64, f64),

@@ -83,6 +83,8 @@
   the upload limit and linking people whose messages came over from Discord
 - Whether a server runs an official, current version, told from a list that comes with the app
   (`tools/server-commits.sh` brings it up to date; run it before a release)
+- Closing to the tray, on Linux too (which the Go client can't); opening at sign-in, minimised if asked;
+  opening where the window was last; and one copy at a time: starting another brings this one to the front
 - Right-click menus, and what they lead to: pinning, nicknames, kicking and banning, channels and
   categories, server mute, deafen and moving people, emoji, several files as one .zip, auto-join
 - Settings, all eleven pages. Themes, background pictures and servers' own themes; spell
@@ -96,14 +98,14 @@
 - Searching the Go client's copy of the history: this client asks the server each time
 - Online accounts: changes from other computers come every five minutes rather than at once, and
   the directory's public log isn't checked (the names and keys in it are)
-- The plugin clock warning, the updater, the tray
+- The plugin clock warning, the updater (`docs/UPDATER.md` says what's ready for it), an entry in Linux's app menu
 
 For those, use the Go client; it's the same account and the same folder.
 
 ## Order that makes sense
 
 1. Roles' colours, emoji and bots, so a server can be run from here entirely.
-2. The updater and the tray.
+2. The updater (`docs/UPDATER.md`).
 
 ## Why it draws by itself, and not with GPUI
 
