@@ -206,7 +206,7 @@ fn flow(input: Input, enc: &'static str, fps: u32, stop: &Arc<AtomicBool>, kid: 
 fn why(e: &str) -> String {
     let low = e.to_lowercase();
     let has = |v: &[&str]| v.iter().any(|s| low.contains(s));
-    if low.contains("887a0026") { return LOST.into(); }
+    if low.contains("887a0026") || low.contains("output parameters changed") { return LOST.into(); }
     if has(&["can't find window", "invalid window", "badwindow", "baddrawable", "window is closed", "window was closed", "item was closed"]) { return "the window was closed".into(); }
     let dull = |l: &str| { let l = l.to_lowercase(); ["nothing was written", "terminating thread", "task finished", "before eof", "error sending frames"].iter().any(|d| l.contains(d)) };
     let all: Vec<&str> = e.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -274,9 +274,9 @@ impl Inner {
 }
 
 fn main(i: Arc<Inner>, mut own: Own) {
-    let (mut ever, mut again, mut lost) = (false, VecDeque::<Instant>::new(), None::<Instant>);
+    let (mut ever, mut again, mut lost, mut used) = (false, VecDeque::<Instant>::new(), None::<Instant>, None::<Way>);
     loop {
-        let e = match begin(&i, &mut own, &mut ever, &mut lost) { Ok(()) => return, Err(e) => e };
+        let e = match begin(&i, &mut own, &mut ever, &mut lost, &mut used) { Ok(()) => return, Err(e) => e };
         *i.now.lock().unwrap() = None;
         if i.over() { return; }
         // Straight after a game takes over, trying again can fail for a while.
@@ -301,12 +301,17 @@ fn main(i: Arc<Inner>, mut own: Own) {
         return (i.tell)(State::Off(e));
     }
 }
+/// Which ways to try: all of them to begin with, then only the one that
+/// worked. As a game takes the whole screen, Windows won't have it duplicated
+/// for a moment; its newer capture starts then as if nothing's wrong, but
+/// stands still for as long as the game's in front, and never says so.
+fn to_try(used: Option<Way>, all: Vec<Way>) -> Vec<Way> { used.map_or(all, |w| vec![w]) }
 /// Captures it the best way that works, until it ends.
-fn begin(i: &Arc<Inner>, own: &mut Own, ever: &mut bool, lost: &mut Option<Instant>) -> Res<()> {
+fn begin(i: &Arc<Inner>, own: &mut Own, ever: &mut bool, lost: &mut Option<Instant>, used: &mut Option<Way>) -> Res<()> {
     let w = &i.w;
     let enc = encoder(&w.encoder)?;
     let mut bad: Vec<String> = vec![];
-    for way in sys::ways(w) {
+    for way in to_try(*used, sys::ways(w)) {
         let input = match sys::input(w, w.height, w.fps, way, &i.tee, &i.stop) { Ok(v) => v, Err(e) => { log!("screen: {way:?}: {e}"); bad.push(e); continue; } };
         if i.over() { return Ok(()); }
         let (sw, sh, fed) = (input.w, input.h, input.feed.is_some());
@@ -317,6 +322,7 @@ fn begin(i: &Arc<Inner>, own: &mut Own, ever: &mut bool, lost: &mut Option<Insta
             if !going {
                 going = true;
                 *lost = None;
+                *used = Some(way);
                 static NO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 *i.now.lock().unwrap() = Some(Running { w: sw, h: sh, way, fed, no: NO.fetch_add(1, Relaxed) });
                 if !*ever { (i.tell)(State::On(Info { w: sw, h: sh, fps: w.fps, how: called(enc).into() })); if let Some(t) = sys::notice(way, &bad) { (i.tell)(State::Notice(t)); } }
@@ -347,7 +353,10 @@ fn low(i: Arc<Inner>) {
     let mut at: ((usize, u32), u64) = ((0, 0), 0);
     let mut going: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)> = None;
     let end = |g: &mut Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>| if let Some((s, t)) = g.take() { s.store(true, Relaxed); if let Some(k) = i.low_kid.lock().unwrap().as_mut() { let _ = k.kill(); } let _ = t.join(); };
+    let mut tried = Instant::now();
     while i.rest(120) {
+        // Over by itself (the screen was taken away just as it began, say): again.
+        if going.as_ref().is_some_and(|g| g.1.is_finished()) && tried.elapsed() > Duration::from_secs(2) { at = ((0, 0), 0); }
         let want = *i.low.lock().unwrap();
         let main = i.now.lock().unwrap().as_ref().map(|r| (r.w, r.h, r.way, r.fed, r.no));
         let is = (want, main.map_or(0, |m| m.4));
@@ -359,6 +368,7 @@ fn low(i: Arc<Inner>) {
         let fps = want.1.min(i.w.fps);
         let (w, h) = fit(mw, mh, want.0);
         if w >= mw && h >= mh && fps >= i.w.fps { continue; } // (it's no bigger than that as it is)
+        tried = Instant::now();
         let stop = Arc::new(AtomicBool::new(false));
         let (s, j) = (stop.clone(), i.clone());
         going = Some((stop, std::thread::spawn(move || {
@@ -441,6 +451,13 @@ mod tests {
         assert_eq!(why("[vf#0] Task finished with error code: -5\n[Parsed_ddagrab_0 @ 0x1] AcquireNextFrame failed: 887a0026\n"), LOST);
         assert_eq!(why("[out#0/flv @ 0x1] Nothing was written into output file\n[x11grab @ 0x2] Cannot open display :5, error 1.\n"), "Cannot open display :5, error 1.");
         assert_eq!(why(""), "it stopped without saying why");
+    }
+    #[test]
+    fn same_way_again() {
+        let all = || vec![Way::Plain, Way::Border, Way::Copy];
+        assert_eq!(to_try(None, all()), all());
+        assert_eq!(to_try(Some(Way::Plain), all()), [Way::Plain], "never on to one that stands still in a game");
+        assert_eq!(why("[Parsed_ddagrab_0 @ 0x1] Output parameters changed!\n"), LOST);
     }
     #[test]
     fn paces() {

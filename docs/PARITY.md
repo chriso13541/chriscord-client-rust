@@ -237,8 +237,9 @@ program: the app would have to do NVENC's and VA-API's encoding itself.
 The smaller version is a second FFmpeg that only runs while someone wants it. The sound is everything
 the computer plays but this app: on Windows by leaving the app's process out, on Linux by taking the
 call's own sound back out of it (`echo.rs`). When the screen's taken away for a moment (a game going full
-screen, a new resolution) it starts again by itself, and a minimised window on X11, which can't be
-read, is waited for.
+screen, a new resolution) it starts again by itself, the same way as before: while a game has the screen,
+Desktop Duplication can be refused for a moment, and `gfxcapture` would start but stand
+still. And a minimised window on X11, which can't be read, is waited for.
 
 Where the app has the pictures itself (Wayland, and Windows' GDI), your own preview shows those, at the size
 they're sent but without what the bitrate costs them, and nothing's decoded (`Fresh` in `call/video.rs`).
