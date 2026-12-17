@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 use win::{Cursor, Input, Mods, Window, K};
 
 pub use chat::find_links;
-pub use manage::cover;
+pub use manage::{pic_path, picture};
 pub use gfx::Image;
 pub use theme::*;
 pub const RUST: Col = rgb(0xe0703a);
@@ -393,7 +393,7 @@ impl App {
                 "icon" => self.got_server_icon(&note, &data),
                 "view" => self.unpack(motion::Slot::View(note), data),
                 "server-banner" => self.unpack(motion::Slot::Server(note), data),
-                "theme" => { self.server_pic = Some(Arc::new(data)).filter(|d| !d.is_empty()); self.dress(); }
+                "theme" => { self.server_pic = Some(Arc::new(data)).filter(|d| !d.is_empty()); self.manage_bg(); self.dress(); }
                 _ => self.unpack(motion::Slot::Banner(note), data),
             },
             Ev::Answer { what, note, got } => match (what, got) {
@@ -407,7 +407,7 @@ impl App {
                 ("online", got) => self.online_answer(&note, got),
                 ("bot-new" | "bot-forget" | "bot-revoke", got) => self.bot_answer(what, got),
                 ("manage", Ok(j)) => self.managing(&note, &j),
-                (what @ ("manage-page" | "manage-save" | "manage-pic"), got) => self.manage_answer(what, &note, got),
+                (what @ ("manage-page" | "manage-save" | "manage-pic" | "manage-linked"), got) => self.manage_answer(what, &note, got),
                 ("layout", Ok(_)) => {}
                 ("layout", Err(e)) => { self.toast(format!("Couldn’t move that {note}: {e}")); self.send(Cmd::Rooms); }
                 ("claim", Ok(_)) => { self.profiles.remove(&note); }

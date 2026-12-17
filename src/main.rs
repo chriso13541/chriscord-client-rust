@@ -193,8 +193,8 @@ fn cli() {
             // join <board>, mute <muted> <deafened> (1/0), devices <mic> <speakers>,
             // audio {"audio": …, "people": …} as the settings have them
             "join" => Cmd::Join(n()),
-            // putpic <icon|banner> <file>
-            "putpic" => { let (k, f) = (n(), n()); let icon = k == "icon"; match ui::cover(&std::fs::read(f).unwrap_or_default(), if icon { 256.0 } else { 990.0 }, if icon { 256.0 } else { 420.0 }) { Ok((body, mime)) => Cmd::Put { what: "manage-pic", note: k.clone(), path: format!("/api/manage/server/{k}"), mime, body }, Err(e) => { println!("{e}"); continue } } }
+            // putpic <icon|banner|background> <file>
+            "putpic" => { let (k, f) = (n(), n()); match ui::picture(&k, &std::fs::read(f).unwrap_or_default()) { Ok((body, mime)) => Cmd::Put { what: "manage-pic", path: ui::pic_path(&k), note: k, mime, body }, Err(e) => { println!("{e}"); continue } } }
             "leave" => Cmd::Leave,
             "disconnect" => Cmd::Disconnect,
             // list <propose|approve|reject|withdraw|accept|start|invite> <json>

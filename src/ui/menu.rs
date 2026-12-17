@@ -387,6 +387,8 @@ impl App {
             "kick" | "ban" => self.api("ask", format!("{arg} was {}.", if what == "ban" { "banned" } else { "kicked" }), "POST", format!("/api/members/{seg}/kick"), Some(jobj! { "ban": what == "ban", "reason": a })),
             "leave-server" => self.send(Cmd::LeaveServer),
             "manage-drop" => self.manage_dropped(),
+            "manage-link" => { let (p, u) = (q_arg.s("path"), q_arg.s("user")); self.api("ask", q_arg.s("say"), "POST", format!("/api/manage/imported/{p}/link"), Some(jobj! { "username": u })) }
+            "manage-unlink" => self.api("ask", "", "POST", format!("/api/manage/imported/{arg}/unlink"), None),
             "edit-server" => self.send(Cmd::EditServer { old: arg, domain: b, key: c, name: a }),
             "emoji-rename" => self.api("ask", "", "PATCH", format!("/api/emojis/{seg}"), Some(jobj! { "name": a, "hidden": false })),
             "emoji-drop" => self.api("ask", "", "DELETE", format!("/api/emojis/{seg}"), None),

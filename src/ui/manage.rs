@@ -1,8 +1,11 @@
 //! Server Settings, for members whose roles have Manage Server (its name,
 //! description, pictures and join messages) or Manage Channels (categories
 //! and channels, and who sees the private ones), and dragging channels
-//! about in the sidebar. The server checks every change itself; the join
-//! key, roles and the rest are in the owner's admin panel.
+//! about in the sidebar. Its look, what's stored and whose the imported
+//! messages are: manage/more.rs. The server checks every change itself; the
+//! join key, roles and the rest are in the owner's admin panel.
+
+mod more;
 
 use super::menu::{perm, Ask};
 use super::*;
@@ -19,6 +22,8 @@ pub struct Manage {
     /// What the server says is set, and its channels, once they're here.
     now: Option<Json>, chans: Option<Json>, err: String,
     join: String, /** The list of channels to choose from is open, and how far down. */ picking: Option<f64>,
+    /** The look being tried, as Settings has yours; and what's saved. */ pub look: Option<Box<settings::Settings>>, theme: Option<Json>,
+    /** What's stored; who was imported, and which of them is being linked. */ stored: Option<Json>, people: Option<Json>, linking: String,
     saving: bool, saved: bool, scroll: f64, room: f64,
     /// Where to once unsaved changes are let go of: a page, or "" to close.
     then: &'static str,
@@ -26,7 +31,7 @@ pub struct Manage {
 
 impl Manage {
     /// Escape closes the list that's open first.
-    pub fn esc(&mut self) -> bool { self.picking.take().is_some() }
+    pub fn esc(&mut self) -> bool { self.picking.take().is_some() || self.look.as_mut().is_some_and(|l| l.picking.take().is_some()) }
 }
 
 /// A category or channel being dragged.
@@ -34,9 +39,15 @@ pub struct Drag { pub act: Act, from: (f64, f64), pub on: bool, room: bool, id: 
 /// Where one's drawn: its id, its category's, whether it is one, whether that's for voice, where, and where what's under it ends.
 pub struct Spot { pub id: String, pub room: String, pub head: bool, pub voice: bool, pub at: Rect, pub end: f64 }
 
+/// Each page, what it's called and its icon.
+const PAGES: [(&str, &str, &str); 5] = [("overview", "Overview", "info"), ("look", "Appearance", "palette"), ("channels", "Channels", "tag"), ("storage", "Uploads", "upload"), ("imported", "Imported", "import")];
+pub fn pic_path(kind: &str) -> String { if kind == "background" { "/api/manage/theme/background".into() } else { format!("/api/manage/server/{kind}") } }
+
+/// A picture as the server takes it for that.
+pub fn picture(kind: &str, d: &[u8]) -> Result<(Vec<u8>, &'static str), String> { match kind { "icon" => cover(d, 256.0, 256.0), "banner" => cover(d, 990.0, 420.0), _ => more::backdrop(d) } }
 /// A still picture cut from its middle to fill that size, in its own kind;
 /// one that moves as it is.
-pub fn cover(d: &[u8], w: f64, h: f64) -> Result<(Vec<u8>, &'static str), String> {
+fn cover(d: &[u8], w: f64, h: f64) -> Result<(Vec<u8>, &'static str), String> {
     let big = || "the picture has to be 8 MB or smaller".to_string();
     if moving::moves(d) { let kind = if d.starts_with(b"GIF") { "image/gif" } else if d.starts_with(b"RIFF") { "image/webp" } else { "image/png" }; return if d.len() > MOST { Err(big()) } else { Ok((d.to_vec(), kind)) }; }
     let i = Image::still(d, 4096.0).ok_or("that file isn’t a readable image")?;
@@ -53,6 +64,7 @@ impl App {
     pub fn can_manage(&self) -> bool { self.roles.version >= 5 && (self.can(perm::SERVER) || self.can(perm::CHANNELS)) }
     fn unsaved_server(&self) -> bool {
         let m = &self.x.manage;
+        match m.page { "look" => return self.unsaved_look(), "storage" => return self.unsaved_limit(), _ => {} }
         m.page == "overview" && m.now.as_ref().is_some_and(|n| self.boxes.contains_key(&NAME) && (self.boxes[&NAME].text.trim() != n.s("name") || self.boxes[&ABOUT].text.trim() != n.s("description") || m.join != n.s("join_channel")))
     }
     pub fn open_manage(&mut self) {
@@ -63,23 +75,28 @@ impl App {
         self.dialog = Some(Dialog::Manage);
         self.focus(None);
         self.manage_page(if self.can(perm::SERVER) { "overview" } else { "channels" });
+        // (How many are asking shows beside its name.)
+        if self.may_open("imported") { self.api("manage-page", "imported", "GET", "/api/manage/imported".into(), None); }
     }
     fn manage_page(&mut self, page: &'static str) {
         let m = &mut self.x.manage;
-        (m.page, m.scroll, m.saved, m.picking) = (page, 0.0, false, None);
+        (m.page, m.scroll, m.saved, m.picking, m.saving) = (page, 0.0, false, None, false);
+        (m.look, m.theme, m.stored) = (None, None, None);
         m.err.clear();
         self.focus(None);
         self.manage_load();
     }
     /// Asks the server for what's on the page that's open.
-    fn manage_load(&mut self) { let p = self.x.manage.page; self.api("manage-page", p, "GET", if p == "overview" { "/api/manage/server" } else { "/api/manage/channels" }.into(), None); }
+    fn manage_load(&mut self) { let p = self.x.manage.page; self.api("manage-page", p, "GET", match p { "overview" => "/api/manage/server", "look" => "/api/manage/theme", "storage" => "/api/manage/storage", "imported" => "/api/manage/imported", _ => "/api/manage/channels" }.into(), None); }
     /// Channels have changed: the page shows it, if that's what's open.
-    pub fn manage_again(&mut self) { if self.x.manage.open && self.x.manage.page == "channels" { self.manage_load(); } }
-    pub fn manage_info(&mut self) { if self.x.manage.open && self.x.manage.page == "overview" && !self.unsaved_server() && !self.x.manage.saving { self.manage_load(); } }
+    pub fn manage_again(&mut self) { if self.x.manage.open && matches!(self.x.manage.page, "channels" | "imported") { self.manage_load(); } }
+    pub fn manage_info(&mut self) { if self.x.manage.open && (self.x.manage.page == "look" || self.x.manage.page == "overview" && !self.unsaved_server()) && !self.x.manage.saving { self.manage_load(); } }
 
     pub fn manage_answer(&mut self, what: &str, note: &str, got: Result<Json, String>) {
         let cap = |e: String| { let mut c = e.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) };
         match (what, got) {
+            ("manage-page" | "manage-save", got) if matches!(note.split(' ').next(), Some("look" | "storage" | "imported")) => self.more_answer(what, note, got.map_err(cap)),
+            ("manage-linked", Ok(_)) => { if !note.is_empty() { self.toast(note.to_string()); } self.manage_again(); }
             ("manage-page", got) => {
                 let first = self.x.manage.now.is_none();
                 let keep = !first && self.unsaved_server();
@@ -118,14 +135,13 @@ impl App {
     }
 
     /// A picture's been chosen for it.
-    pub fn manage_chosen(&mut self, icon: bool, p: std::path::PathBuf) {
+    pub fn manage_chosen(&mut self, kind: String, p: std::path::PathBuf) {
         let core = self.core.clone();
         let post = self.post.clone();
         std::thread::spawn(move || {
-            let kind = if icon { "icon" } else { "banner" };
             let d = std::fs::metadata(&p).ok().filter(|m| m.len() < 64 << 20).and_then(|_| std::fs::read(&p).ok()).ok_or("that file couldn’t be read".to_string());
-            match d.and_then(|d| if icon { cover(&d, 256.0, 256.0) } else { cover(&d, 990.0, 420.0) }) {
-                Ok((body, mime)) => { let _ = core.send(Cmd::Put { what: "manage-pic", note: format!("{kind} updated"), path: format!("/api/manage/server/{kind}"), mime, body }); }
+            match d.and_then(|d| picture(&kind, &d)) {
+                Ok((body, mime)) => { let _ = core.send(Cmd::Put { what: "manage-pic", note: format!("{kind} updated"), path: pic_path(&kind), mime, body }); }
                 Err(e) => post(Note::Engine(Ev::Answer { what: "manage-pic", note: String::new(), got: Err(e) })),
             }
         });
@@ -134,12 +150,14 @@ impl App {
     pub fn manage_do(&mut self, what: &'static str, arg: &str) -> bool {
         match what {
             "manage-open" => self.open_manage(),
-            "ss-page" => { let p = if arg == "overview" { "overview" } else { "channels" }; if p != self.x.manage.page { self.manage_go(p); } }
+            "ss-page" => { let p = PAGES.iter().find(|p| p.0 == arg).map_or("overview", |p| p.0); if p != self.x.manage.page { self.manage_go(p); } }
             "ss-close" => self.manage_go(""),
             "ss-none" => { self.x.manage.picking = None; self.focus(None); }
-            "ss-pic" => { let icon = arg == "icon"; let post = self.post.clone(); std::thread::spawn(move || post(Note::Chosen(if icon { "server-icon" } else { "server-banner" }, pick::ask(pick::What::Picture, "", "").map(|v| v.into_iter().next())))); }
-            "ss-unpic" => self.api("manage-pic", format!("{arg} removed"), "DELETE", format!("/api/manage/server/{arg}"), None),
+            "ss-pic" => { let to = match arg { "icon" => "server-icon", "banner" => "server-banner", _ => "server-background" }; let post = self.post.clone(); std::thread::spawn(move || post(Note::Chosen(to, pick::ask(pick::What::Picture, "", "").map(|v| v.into_iter().next())))); }
+            "ss-unpic" => self.api("manage-pic", format!("{arg} removed"), "DELETE", pic_path(arg), None),
+            w if w.starts_with("sm-") => self.more_do(w, arg),
             "ss-joins" => { let m = &mut self.x.manage; m.picking = if m.picking.is_some() { None } else { Some(0.0) }; }
+            "ss-join" if self.x.manage.page == "imported" => self.link_to(arg),
             "ss-join" => { let m = &mut self.x.manage; m.join = arg.into(); (m.picking, m.saved) = (None, false); }
             "ss-reset" => if let Some(n) = self.x.manage.now.clone() { self.field(NAME).set(&n.s("name")); self.field(ABOUT).set(&n.s("description")); self.x.manage.join = n.s("join_channel"); self.x.manage.err.clear(); },
             "ss-save" => {
@@ -162,7 +180,7 @@ impl App {
     fn manage_go(&mut self, to: &'static str) {
         if self.unsaved_server() {
             self.x.manage.then = to;
-            return self.ask(Ask { what: "manage-drop", title: "Discard changes?".into(), text: "You have changes on Overview that haven’t been saved.".into(), go: "Discard", danger: true, ..Default::default() }, &[]);
+            return self.ask(Ask { what: "manage-drop", title: "Discard changes?".into(), text: format!("You have changes on {} that haven’t been saved.", PAGES.iter().find(|p| p.0 == self.x.manage.page).map_or("", |p| p.1)), go: "Discard", danger: true, ..Default::default() }, &[]);
         }
         self.manage_gone(to);
     }
@@ -174,6 +192,7 @@ impl App {
     }
     pub fn manage_scroll(&mut self, d: f64) {
         let m = &mut self.x.manage;
+        if let Some(l) = &mut m.look { l.picking = None; }
         match &mut m.picking { Some(at) => *at = (*at - d).max(0.0), None => m.scroll = (m.scroll - d).clamp(0.0, m.room) }
         self.dirty = true;
     }
@@ -191,26 +210,27 @@ impl App {
         self.g.text(&self.name.to_uppercase(), b.x + 20.0, b.y + 20.0, st(11.5, 800).spacing(0.34).max(side - 30.0), muted());
         let mut y = b.y + 44.0;
         let page = self.x.manage.page;
-        for (id, label, ic, p) in [("overview", "Overview", "info", perm::SERVER), ("channels", "Channels", "tag", perm::CHANNELS)] {
-            if !self.can(p) { continue; }
+        for (id, label, ic) in PAGES {
+            if !self.may_open(id) { continue; }
             let q = r(b.x + 10.0, y, side - 20.0, 34.0);
             let (on, hot) = (page == id, self.hot(q));
             if on || hot { self.g.round(q, 6.0, bg3()); }
             let c = if on { strong() } else if hot { ink() } else { muted() };
             self.g.icon(ic, q.x + 10.0, q.y + 8.0, 18.0, c);
             self.g.textc(label, q.x + 36.0, q.mid().1, st(14.72, if on { 600 } else { 400 }), c);
+            if id == "imported" { let n = self.asking(); if n > 0 { let c = r(q.right() - 26.0, q.mid().1 - 8.0, 18.0, 16.0); self.g.round(c, 8.0, RED); self.g.centre(&n.min(99).to_string(), c, st(10.9, 700), WHITE); } }
             self.hit(q, Act::Do("ss-page", id.into()), Cursor::Hand, "");
             y += 36.0;
         }
-        let l = self.g.layout("The join key, roles and the rest are in the owner’s admin panel.", st(11.5, 400).wrap(side - 40.0, 16.0), &[]);
+        let l = self.g.layout(if self.roles.version < 6 { "Updating the server adds more here. The rest is in the owner’s admin panel." } else { "The join key, roles and the rest are in the owner’s admin panel." }, st(11.5, 400).wrap(side - 40.0, 16.0), &[]);
         self.g.draw(&l, b.x + 20.0, b.bottom() - 20.0 - l.h, muted());
 
         let v = r(b.x + side, b.y + 1.0, w - side - 1.0, h - 2.0);
         self.g.push(v);
         let at = self.x.manage.scroll;
         let p = r(v.x + 28.0, v.y + 24.0 - at, v.w - 56.0, 0.0);
-        self.g.text(if page == "overview" { "Overview" } else { "Channels" }, p.x, p.y, st(20.8, 700), strong());
-        let end = if page == "overview" { self.manage_overview(p) } else { self.manage_channels(p) };
+        self.g.text(PAGES.iter().find(|p| p.0 == page).map_or("", |p| p.1), p.x, p.y, st(20.8, 700), strong());
+        let end = match page { "overview" => self.manage_overview(p), "channels" => self.manage_channels(p), _ => self.more_page(page, p) };
         let all = end + at - v.y + 24.0;
         self.x.manage.room = (all - v.h).max(0.0);
         self.x.manage.scroll = at.min(self.x.manage.room);
@@ -218,10 +238,12 @@ impl App {
         if all > v.h { let k = (v.h * v.h / all).max(30.0); self.g.round(r(v.right() - 7.0, v.y + (v.h - k) * at / (all - v.h), 5.0, k), 2.5, bg3()); }
         self.tool("close", r(b.right() - 42.0, b.y + 14.0, 28.0, 28.0), 20.0, muted(), Act::Do("ss-close", String::new()), "Close (Esc)");
         if self.x.manage.picking.is_some() { self.manage_joins(v); }
+        if self.x.manage.look.as_ref().is_some_and(|l| l.picking.is_some()) { self.paint_picking(a); }
     }
     fn hint(&self, t: &str, x: f64, y: f64, w: f64) -> f64 { let l = self.g.layout(t, st(12.48, 400).wrap(w, 17.5), &[]); self.g.draw(&l, x, y, muted()); l.h }
     /// Every text channel you can see, with its category.
     fn join_choices(&self) -> Vec<(String, String)> {
+        if self.x.manage.page == "imported" { return self.link_choices(); }
         let mut v = vec![(String::new(), "First text channel (default)".to_string()), ("off".into(), "Off".into())];
         v.extend(self.rooms.iter().filter(|r| !r.voice).flat_map(|r| r.boards.iter().map(|b| (b.id.clone(), format!("#{} — {}", b.name, r.name)))));
         let j = &self.x.manage.join;

@@ -313,7 +313,7 @@ struct Live {
     http: Http,
     ws: Option<ws::Ws>,
     fetch: Sender<Fetch>,
-    upload: Sender<Job>,
+    upload: Sender<Job>, /** The biggest file that may be sent. */ most: Arc<std::sync::atomic::AtomicU64>,
     sealed_presence: bool,
     boards: HashMap<String, BoardKeys>,
     /// Channels with messages that didn't open → how many keys it had then.
@@ -800,8 +800,9 @@ impl Core {
             None => (HashMap::new(), String::new(), HashMap::new(), HashMap::new(), List { state: ListState::Loading, problem: "checking the member list".into(), r: None, entries: vec![], last: 0, pin: list_pins().get(&scope).clone(), forks: HashSet::new(), fetch_bad: false, proposals: vec![] }),
         };
         let title = account::servers(self.slug()).into_iter().find(|s| s.domain == domain).map(|s| s.name).unwrap_or(name);
+        let most = Arc::new(std::sync::atomic::AtomicU64::new(upload_limit(&info)));
         self.live = Some(Live {
-            no, domain: domain.clone(), me: me.clone(), fetch: fetcher(&base, &token), upload: uploader(&base, &token, info.i("max_upload_mb").clamp(0, 1 << 30) as u64 * 1024 * 1024), http, ws: Some(sock), sealed_presence, boards, locked: HashMap::new(), tried: HashMap::new(),
+            no, domain: domain.clone(), me: me.clone(), fetch: fetcher(&base, &token), upload: uploader(&base, &token, most.clone()), most, http, ws: Some(sock), sealed_presence, boards, locked: HashMap::new(), tried: HashMap::new(),
             cur, known, files, published: false, list, suspects: vec![], users: Json::Null, devices: HashMap::new(), first_seen: HashMap::new(),
             share_at: None, list_at: None, people_at: None, presence_at: t + Duration::from_millis(300), tick_at: t + Duration::from_secs(60), retry: 0, back_at: None, lanes, plugins_at: Some(t + Duration::from_millis(400)), search: None, web: base.clone(), calls, names, owner: info.s("owner"), view: Default::default(), view_at: None, tidied: HashSet::new(), want_strict: info.b("require_join_v2"), pq, missed,
         });
@@ -1193,6 +1194,7 @@ impl Core {
             "profile_request" => self.give("profile"),
             "profile_updated" => self.ui(Ev::Profile(j.s("username"))),
             "server_updated" | "theme_updated" => if let Ok(i) = l.http.get("/api/info") {
+                l.most.store(upload_limit(&i), std::sync::atomic::Ordering::Relaxed);
                 // Its name may be another now: in the list too.
                 let (d, n) = (l.domain.clone(), i.s("name"));
                 if !n.is_empty() && account::call_server(self.slug(), &d, &n) { self.show_servers(); }
@@ -1833,7 +1835,9 @@ fn fetcher(base: &str, token: &str) -> Sender<Fetch> {
 }
 
 /// Files being sent go one after another, on their own thread.
-fn uploader(base: &str, token: &str, limit: u64) -> Sender<Job> {
+/// 0: none.
+fn upload_limit(info: &Json) -> u64 { info.i("max_upload_mb").clamp(0, 1 << 30) as u64 * 1024 * 1024 }
+fn uploader(base: &str, token: &str, most: Arc<std::sync::atomic::AtomicU64>) -> Sender<Job> {
     let (tx, rx) = channel::<Job>();
     let (base, token) = (net::normalise(base), token.to_string());
     let _ = std::thread::Builder::new().name("upload".into()).spawn(move || for j in rx {
@@ -1848,7 +1852,7 @@ fn uploader(base: &str, token: &str, limit: u64) -> Sender<Job> {
                 Err(e) => log!("video: {e}; sent as it is"),
             }
         }
-        let r = files::upload(&base, &token, &j, limit, &|p| emit(Ev::Progress(id, p)));
+        let r = files::upload(&base, &token, &j, most.load(std::sync::atomic::Ordering::Relaxed), &|p| emit(Ev::Progress(id, p)));
         if let Some(d) = temp { let _ = std::fs::remove_dir_all(d); }
         emit(match r {
             Ok(m) => Ev::Uploaded(id, m),

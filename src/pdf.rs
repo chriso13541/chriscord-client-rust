@@ -86,6 +86,40 @@ impl Helper {
     }
 }
 
+/// The computer's own fonts for a PDF that only names its Chinese, Japanese or
+/// Korean one: by script, plain ones and then ones with serifs.
+const HAN: [(&str, [&[&str]; 2]); 4] = [
+    ("Japan", [&["Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans", "Yu Gothic", "Meiryo", "MS PGothic", "MS Gothic", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "IPAPGothic", "IPAGothic", "TakaoPGothic", "TakaoGothic", "VL Gothic"], &["Noto Serif CJK JP", "Noto Serif JP", "Source Han Serif", "Yu Mincho", "MS PMincho", "MS Mincho", "Hiragino Mincho ProN", "IPAPMincho", "IPAMincho"]]),
+    ("GB", [&["Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Source Han Sans CN", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Heiti SC", "SimHei", "DengXian", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Droid Sans Fallback"], &["Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", "NSimSun", "Songti SC", "STSong", "AR PL UMing CN"]]),
+    ("CNS", [&["Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC", "WenQuanYi Micro Hei", "Droid Sans Fallback"], &["Noto Serif CJK TC", "Noto Serif TC", "Source Han Serif TC", "PMingLiU", "MingLiU", "PMingLiU-ExtB", "MingLiU-ExtB", "Songti TC", "AR PL UMing TW"]]),
+    ("Korea", [&["Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans K", "Malgun Gothic", "Apple SD Gothic Neo", "Gulim", "Dotum", "NanumGothic", "UnDotum", "Baekmuk Gulim"], &["Noto Serif CJK KR", "Noto Serif KR", "Source Han Serif K", "Batang", "AppleMyungjo", "NanumMyeongjo", "UnBatang", "Baekmuk Batang"]]),
+];
+type Font = (hayro::hayro_interpret::font::FontData, u32);
+/// A font for one that isn't in the file. The usual fourteen, or something
+/// like it, come with the app; Chinese, Japanese and Korean ones are the
+/// computer's, if it has any.
+fn stand_in(q: &hayro::hayro_interpret::font::FontQuery) -> Option<Font> {
+    use cosmic_text::fontdb::{Database, Source, Weight};
+    use hayro::hayro_interpret::font::FontQuery;
+    let f = match q { FontQuery::Standard(s) => return Some(s.get_font_data()), FontQuery::Fallback(f) => f };
+    let or = || Some(f.pick_standard_font().get_font_data());
+    let Some(c) = &f.character_collection else { return or() };
+    let of = format!("{:?}", c.family);
+    let Some((_, [plain, serif])) = HAN.iter().find(|h| of.starts_with(&format!("Adobe{}", h.0))) else { return or() };
+    // (Looked for once, and only by a PDF that needs it.)
+    static ALL: std::sync::OnceLock<Database> = std::sync::OnceLock::new();
+    let db = ALL.get_or_init(|| { let mut d = Database::new(); d.load_system_fonts(); d });
+    let name = f.post_script_name.as_deref().or(f.font_name.as_deref()).unwrap_or("").to_lowercase();
+    let says = |v: &[&str]| v.iter().any(|w| name.contains(w));
+    let book = !says(&["sans", "gothic", "kaku", "simhei", "gulim", "dotum"]) && (f.is_serif || says(&["ming", "song", "min-", "mincho", "myeongjo", "batang", "serif", "sun"]));
+    let order = if book { [serif, plain] } else { [plain, serif] };
+    let wish = if f.is_bold || f.font_weight >= 600 || name.contains("bold") { Weight::BOLD } else { Weight::NORMAL };
+    let face = order.into_iter().copied().flatten().find_map(|n| db.faces().filter(|x| x.families.iter().any(|y| y.0.eq_ignore_ascii_case(n))).min_by_key(|x| x.weight.0.abs_diff(wish.0)));
+    let Some(face) = face else { return or() };
+    let data = match &face.source { Source::File(p) | Source::SharedFile(p, _) => std::fs::read(p).ok()?, Source::Binary(b) => (**b).as_ref().to_vec() };
+    Some((Arc::new(data), face.index))
+}
+
 /// The other program's side. Whatever goes wrong here, it just ends.
 pub fn helper() {
     use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
@@ -117,7 +151,7 @@ pub fn helper() {
         let mut b = (pages.len() as u32).to_le_bytes().to_vec();
         for p in pages.iter() { let (w, h) = p.render_dimensions(); b.extend(w.to_le_bytes()); b.extend(h.to_le_bytes()); }
         if !say(&b) { return; }
-        let (cache, look, how) = (hayro::RenderCache::new(), Default::default(), hayro::RenderSettings::default());
+        let (cache, look, how) = (hayro::RenderCache::new(), hayro::hayro_interpret::InterpreterSettings { font_resolver: Arc::new(stand_in), ..Default::default() }, hayro::RenderSettings::default());
         let (mut ctx, mut px, mut res) = (RenderContext::new(1, 1), Pixmap::new(1, 1), Resources::default());
         loop {
             BUSY.store(0, SeqCst);

@@ -78,7 +78,9 @@
   trusting one that was started over, its history; invite links, signed into it
 - Server Settings, for whoever's roles allow it: its name, description, pictures and where joining is
   announced; categories and channels, and who sees the private ones. Channels and categories are dragged
-  into order in the sidebar
+  into order in the sidebar. With a chriscord-server that has it (December 2026), also what the Go client
+  leaves to the admin panel: the server's look, what its files take up and, for the owner's own account,
+  the upload limit and linking people whose messages came over from Discord
 - Whether a server runs an official, current version, told from a list that comes with the app
   (`tools/server-commits.sh` brings it up to date; run it before a release)
 - Right-click menus, and what they lead to: pinning, nicknames, kicking and banning, channels and
@@ -154,8 +156,9 @@ with `--draw-pdf`, hands it the file and asks for pages (`src/pdf.rs`). It's end
 than 25 seconds and, on Linux, can't have more than 3 GB. So a PDF made to crash or hang whatever opens it
 ends that, and the chat says it couldn't be shown. Links, forms and scripts do nothing. A page takes
 about 20 ms, and the process some 20 MB, gone when the viewer's closed. Zoomed far in, only the part on
-screen is drawn. PDFs that use Chinese, Japanese or Korean fonts without having them inside show those
-characters wrongly or not at all.
+screen is drawn. Chinese, Japanese and Korean fonts that a PDF names without having inside are stood in for by
+the computer's own (`stand_in`); on a computer with none, those characters are left out. That first page takes
+about 0.2 to 0.7 s and the process up to 170 MB, for the fonts.
 
 ## How videos play
 

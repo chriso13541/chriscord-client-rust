@@ -15,12 +15,12 @@ const MODS: [(&str, [&str; 2]); 4] = [("Ctrl", ["ControlLeft", "ControlRight"]),
 pub enum Banner { Kept, Gone, New(Vec<u8>, Image) }
 /// A colour being picked: which, where its button is, and the colour as hue,
 /// saturation and value (so grey keeps its hue while you drag).
-pub struct Picking { what: &'static str, at: Rect, hsv: (f64, f64, f64) }
+pub struct Picking { pub what: &'static str, at: Rect, hsv: (f64, f64, f64) }
 
 pub struct Settings {
     pub page: &'static str, scroll: f64, tall: f64, saved: Option<(String, Instant, bool)>,
     tint: Option<Col>, banner: Banner, old_banner: Option<Image>, pub crop: Option<Crop>,
-    look: Json, look_pic: Option<(String, Image)>, pub picking: Option<Picking>,
+    pub look: Json, look_pic: Option<(String, Image)>, pub picking: Option<Picking>,
     bots: Vec<Json>, bot_form: bool, bot_perms: i64, bot_rules: bool,
     online: Json, said: HashMap<String, (String, bool)>, busy: Option<&'static str>, sure: i64,
     usage: (u64, u64, Instant, Option<f64>), pub nvenc: Option<Result<bool, String>>, pub ffmpeg: bool,
@@ -135,7 +135,8 @@ impl App {
     }
     pub fn devices_again(&self) { let post = self.post.clone(); std::thread::spawn(move || post(Note::Devices(devices()))); }
     pub fn close_settings(&mut self) { self.set = None; self.win.raw = false; self.menu = None; self.focus((self.screen == Screen::Chat).then_some(Box_::Compose)); }
-    fn s(&mut self) -> &mut Settings { self.set.as_mut().unwrap() }
+    /// The settings open: yours, or the look in Server Settings (manage/more.rs), which uses the same pieces.
+    pub fn s(&mut self) -> &mut Settings { self.set.as_mut().or(self.x.manage.look.as_deref_mut()).unwrap() }
     pub fn saved(&mut self, t: &str, ok: bool) { if let Some(s) = &mut self.set { s.saved = Some((t.into(), Instant::now(), ok)); } }
     fn kept(&mut self, r: crate::util::Res<()>) { match r { Ok(()) => self.saved("Saved", true), Err(e) => { self.saved("Couldn't save", false); self.toast(e); } } }
     pub fn save_client(&mut self) { let r = prefs::save_client(&self.slug, &self.client); video::set(&self.client); self.kept(r); self.send(Cmd::Sync); }
@@ -191,7 +192,7 @@ impl App {
     }
     pub fn check(&mut self, p: &mut Pen, t: &str, on: bool, what: &'static str) { p.y += self.tick(p.x, p.y, p.w, t, on, false, act(what, "")) + 5.0; }
     fn hinted(&mut self, p: &mut Pen, t: &str, on: bool, what: &'static str, hint: &str) { self.check(p, t, on, what); self.say(p, hint); p.y += 14.0; }
-    fn slider(&mut self, p: &mut Pen, what: &'static str, v: f64, lo: f64, hi: f64, shown: &str) {
+    pub fn slider(&mut self, p: &mut Pen, what: &'static str, v: f64, lo: f64, hi: f64, shown: &str) {
         let b = r(p.x, p.y, p.w.min(460.0) - 60.0, 22.0);
         self.track(b, (v - lo) / (hi - lo));
         self.hit(b.grow(3.0), Act::Slide(what, String::new()), Cursor::Hand, "");
@@ -682,28 +683,7 @@ impl App {
         let (top, full) = (p.y, p.w);
         if side { p.w -= 520.0; }
         let look = self.s().look.clone();
-        let (base, acc) = (parse(look.get("base").str()), parse(look.get("accent").str()));
-        self.tag(p, "Theme Color");
-        let mut x = p.x;
-        for (name, c) in THEMES {
-            if x + 34.0 > p.x + p.w { x = p.x; p.y += 42.0; }
-            let col = parse(c);
-            let b = r(x, p.y, 34.0, 34.0);
-            if col == base { self.g.circle(b.mid().0, b.mid().1, 19.0, accent()); }
-            self.g.circle(b.mid().0, b.mid().1, 17.0, if col == base { strong() } else { line() });
-            self.g.circle(b.mid().0, b.mid().1, 15.0, col.unwrap_or(DEFAULT[1]));
-            if col.is_none() { self.g.centre("DEF", b, st(9.6, 700), WHITE); }
-            self.hit(b, act("look-base", c), Cursor::Hand, name);
-            x += 42.0;
-        }
-        p.y += 46.0;
-        self.colour_row(p, base.unwrap_or(DEFAULT[1]), base.is_some(), "base");
-        self.say(p, "The panels, backgrounds and borders are all worked out from this one color. Pick a light one for a light theme.");
-        p.y += 18.0;
-        self.tag(p, "Accent Color");
-        self.colour_row(p, acc.unwrap_or(DEFAULT[5]), acc.is_some(), "accent");
-        self.say(p, "Buttons, links, highlights and your reactions.");
-        p.y += 18.0;
+        self.look_colours(p, &look);
         self.tag(p, "Background Image");
         let has = !look.s("image").is_empty();
         let w = self.grey(p.x, p.y, "Choose Image", "", act("look-image", ""), true);
@@ -745,6 +725,31 @@ impl App {
         self.g.centre("Sample button", b, st(13.6, 600), WHITE);
         if !side { p.y = b.bottom(); }
     }
+    /// The theme colour and the accent, to choose.
+    pub fn look_colours(&mut self, p: &mut Pen, look: &Json) {
+        let (base, acc) = (parse(look.get("base").str()), parse(look.get("accent").str()));
+        self.tag(p, "Theme Color");
+        let mut x = p.x;
+        for (name, c) in THEMES {
+            if x + 34.0 > p.x + p.w { x = p.x; p.y += 42.0; }
+            let col = parse(c);
+            let b = r(x, p.y, 34.0, 34.0);
+            if col == base { self.g.circle(b.mid().0, b.mid().1, 19.0, accent()); }
+            self.g.circle(b.mid().0, b.mid().1, 17.0, if col == base { strong() } else { line() });
+            self.g.circle(b.mid().0, b.mid().1, 15.0, col.unwrap_or(DEFAULT[1]));
+            if col.is_none() { self.g.centre("DEF", b, st(9.6, 700), WHITE); }
+            self.hit(b, act("look-base", c), Cursor::Hand, name);
+            x += 42.0;
+        }
+        p.y += 46.0;
+        self.colour_row(p, base.unwrap_or(DEFAULT[1]), base.is_some(), "base");
+        self.say(p, "The panels, backgrounds and borders are all worked out from this one color. Pick a light one for a light theme.");
+        p.y += 18.0;
+        self.tag(p, "Accent Color");
+        self.colour_row(p, acc.unwrap_or(DEFAULT[5]), acc.is_some(), "accent");
+        self.say(p, "Buttons, links, highlights and your reactions.");
+        p.y += 18.0;
+    }
     fn colour_row(&mut self, p: &mut Pen, c: Col, on: bool, what: &'static str) {
         self.swatch(p.x, p.y, c, what);
         self.g.textc(&if on { hex(c).to_uppercase() } else { "Default".into() }, p.x + 54.0, p.y + 16.0, st(13.6, 400), ink());
@@ -752,7 +757,7 @@ impl App {
         p.y += 42.0;
     }
     /// A little Chriscord, in the colours being tried.
-    fn paint_preview(&mut self, b: Rect, look: &Json) {
+    pub fn paint_preview(&mut self, b: Rect, look: &Json) {
         let c = palette_of(look);
         self.g.push_round(b, 10.0);
         self.g.rect(b, c[0]);
@@ -760,8 +765,9 @@ impl App {
         let img = look.s("image");
         if img.is_empty() { self.s().look_pic = None; }
         else if self.s().look_pic.as_ref().is_none_or(|p| p.0 != key) { let i = data_url(&img).and_then(|d| Image::still(&d, 960.0)).map(|i| if look.i("blur") > 0 { i.soften(look.i("blur") as f64 * 0.3 * 0.7) } else { i }); self.s().look_pic = i.map(|i| (key, i)); }
-        let pic = self.set.as_ref().unwrap().look_pic.is_some();
-        if let Some((_, i)) = &self.set.as_ref().unwrap().look_pic { self.g.image(i, b, 0.0, 1.0); self.g.rect(b, (look.i("dim") * 255 / 100) as u32); }
+        let s = self.set.as_ref().or(self.x.manage.look.as_deref()).unwrap();
+        let pic = s.look_pic.is_some();
+        if let Some((_, i)) = &s.look_pic { self.g.image(i, b, 0.0, 1.0); self.g.rect(b, (look.i("dim") * 255 / 100) as u32); }
         let see = |x: Col, k: f64| if pic { fade(x, k) } else { x };
         let (s, m) = (r(b.x, b.y, 120.0, b.h), r(b.right() - 96.0, b.y, 96.0, b.h));
         let t = r(s.right(), b.y, m.x - s.right(), b.h);
@@ -803,7 +809,7 @@ impl App {
     }
 
     /// The colour picker, by the button that opened it.
-    fn paint_picking(&mut self, a: Rect) {
+    pub fn paint_picking(&mut self, a: Rect) {
         let Some(Picking { what: _, at, hsv: (h, s, v) }) = self.s().picking.take() else { return };
         let what = self.picking_what;
         self.s().picking = Some(Picking { what, at, hsv: (h, s, v) });
@@ -1163,7 +1169,7 @@ impl App {
     pub fn chosen_file(&mut self, then: &str, got: Result<Option<std::path::PathBuf>, String>) {
         let p = match got { Ok(Some(p)) => p, Ok(None) => return, Err(e) => return self.toast(e) };
         if then == "account-key" { self.x.import = Some(p); self.error.clear(); self.focus(Some(Box_::S("im-pass"))); return; }
-        if then == "server-icon" || then == "server-banner" { return self.manage_chosen(then == "server-icon", p); }
+        if let Some(k) = then.strip_prefix("server-") { return self.manage_chosen(k.to_string(), p); }
         if self.set.is_none() { return; }
         match then {
             "pfp" | "banner" | "look" => {
@@ -1237,7 +1243,8 @@ impl App {
             "ask-role" => if let (Some(Dialog::Ask(q)), Ok(i)) = (&mut self.dialog, arg.parse::<usize>()) { if let Some(r) = q.roles.get_mut(i) { r.2 = !r.2; } },
             "token-ok" => if let Some(Dialog::Token { ok, .. }) = &mut self.dialog { *ok = !*ok; },
             "claim" => self.api("claim", arg, "POST", "/api/claims".into(), Some(jobj! { "username": arg })),
-            _ if self.set.is_none() => return false,
+            // (Server Settings' look is picked with the same buttons.)
+            _ if self.set.is_none() && !(self.x.manage.look.is_some() && matches!(what, "colour" | "look-base" | "look-accent")) => return false,
             // Profile
             "pick-pfp" => self.choose(pick::What::Picture, "pfp"),
             "pick-banner" => self.choose(pick::What::Picture, "banner"),
@@ -1393,7 +1400,7 @@ impl App {
             "stage-h" => self.stage_slid(what, arg, 0.0),
             "tile-loud" => self.stage_slid(what, arg, v),
             "mp-seek" | "mp-loud" => self.media_slid(what, arg, lo + (hi - lo) * ((m.0 - b.x - if what == "mp-loud" { 8.0 } else { 0.0 }) / (b.w - if what == "mp-loud" { 16.0 } else { 0.0 })).clamp(0.0, 1.0)),
-            _ if self.set.is_none() => {}
+            _ if self.set.is_none() && self.x.manage.look.is_none() => {}
             "crop" => if let Some(c) = &mut self.s().crop { c.drag(m, start); },
             "crop-zoom" => if let Some(c) = &mut self.s().crop { c.set_zoom(v); },
             "hsv" | "hue" => if let Some(p) = &mut self.s().picking { if what == "hue" { p.hsv.0 = v; } else { (p.hsv.1, p.hsv.2) = (fx, 1.0 - fy); } let c = from_hsv(p.hsv.0, p.hsv.1, p.hsv.2); self.coloured(c); self.field(Box_::S("hex")).set(&hex(c)); },
@@ -1407,7 +1414,7 @@ impl App {
     pub fn slide_done(&mut self, what: &'static str) { match what { "mp-seek" | "mp-loud" => self.media_slide_done(what), "stage-h" | "tile-loud" => self.save_prefs(), "snd" => self.save_client(), "menu-volume" => self.save_prefs(), "v-in" | "v-out" | "v-delay" | "v-sens" => { self.save_prefs(); self.saved("Saved", true); } _ => {} } }
 
     /// Typing in a settings box.
-    pub fn settings_typed(&mut self, b: Box_) { if b == Box_::S("hex") && self.set.as_ref().is_some_and(|s| s.picking.is_some()) { let t = self.boxes[&b].text.trim().to_lowercase(); if let Some(c) = parse(&if t.starts_with('#') { t } else { format!("#{t}") }) { self.s().picking.as_mut().unwrap().hsv = hsv(c); self.coloured(c); } } }
+    pub fn settings_typed(&mut self, b: Box_) { if b == Box_::S("hex") && self.set.as_ref().or(self.x.manage.look.as_deref()).is_some_and(|s| s.picking.is_some()) { let t = self.boxes[&b].text.trim().to_lowercase(); if let Some(c) = parse(&if t.starts_with('#') { t } else { format!("#{t}") }) { self.s().picking.as_mut().unwrap().hsv = hsv(c); self.coloured(c); } } }
     /// Leaving a box, or Enter in it: a game's name is saved then.
     pub fn settings_left(&mut self, b: Box_) {
         let Box_::S(n) = b else { return };
