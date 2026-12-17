@@ -30,7 +30,6 @@ impl App {
         let (x, cx) = (a.x + ((a.w - w) / 2.0).floor(), a.mid().0);
         self.heading(cx, a.y + 40.0);
         let mut y = a.y + 134.0;
-        if !self.x.old.is_empty() { y += self.old_box(x, y, w, a.bottom() - y - 250.0) + 12.0; }
         let mut held = None;
         for (n, (i, s)) in self.in_order().into_iter().enumerate() {
             let c = r(x, y, w, 87.0);
@@ -77,47 +76,6 @@ impl App {
         let d = r(c.right() - 132.0, c.y + 31.0, 36.0, 25.0);
         self.button("", d, 12.0, bg3(), ink(), Act::Forget(i));
         self.g.icon("close", d.x + 10.0, d.y + 4.5, 16.0, ink());
-    }
-
-    /// Servers from before each account had its own list: which are this one's?
-    fn old_box(&mut self, x: f64, y: f64, w: f64, room: f64) -> f64 {
-        let l = self.g.layout("Servers from before this update. Each account now keeps its own server list. Tick the ones that are this account’s to add them back.", st(14.08, 400).wrap(w - 28.0, 19.5), &[(0..32, Mark::Bold)]);
-        let all = self.x.old.len();
-        let n = (((room - l.h - 60.0) / 29.0) as usize).clamp(2, 8).min(all);
-        let first = ((self.x.pop_scroll / 29.0).round() as usize).min(all - n);
-        self.x.pop_scroll = self.x.pop_scroll.min((all - n) as f64 * 29.0);
-        let old = self.x.old[first..first + n].to_vec();
-        let h = 12.0 + l.h + 10.0 + n as f64 * 29.0 + 10.0 + 28.0 + 12.0;
-        let b = r(x, y, w, h);
-        self.g.round(b, 10.0, bg2());
-        self.g.border(b, 10.0, 1.0, accent());
-        self.g.draw(&l, x + 14.0, y + 12.0, ink());
-        let mut at = y + 22.0 + l.h;
-        for s in &old {
-            let who = if s.user.is_empty() { s.domain.clone() } else { format!("{} · @{}", s.domain, s.user) };
-            let n = self.g.layout(&who, st(12.0, 400).max(w * 0.55), &[]);
-            self.g.draw(&n, x + w - 16.0 - n.w, at + 10.0 - n.h / 2.0, muted());
-            let (on, act) = (!self.x.old_off.contains(&s.domain), Act::Do("old-tick", s.domain.clone()));
-            self.tick(x + 16.0, at, 26.0, "", on, false, act.clone());
-            self.g.text(&s.name, x + 42.0, at, st(14.08, 400).max(w - n.w - 76.0), ink());
-            self.hit(r(x + 10.0, at - 4.0, w - 20.0, 28.0), act, Cursor::Hand, "");
-            at += 29.0;
-        }
-        if all > n { let v = n as f64 * 29.0; let k = (v * n as f64 / all as f64).max(24.0); self.g.round(r(b.right() - 8.0, at - v + (v - k) * first as f64 / (all - n) as f64, 4.0, k), 2.0, bg3()); }
-        let (add, none) = (r(x + w - 14.0 - 148.0, at + 6.0, 148.0, 28.0), r(x + w - 14.0 - 148.0 - 8.0 - 112.0, at + 6.0, 112.0, 28.0));
-        self.button("None are mine", none, 12.48, bg3(), ink(), Act::Do("old-none", String::new()));
-        let any = self.x.old.iter().any(|s| !self.x.old_off.contains(&s.domain));
-        self.button("Add to this account", add, 12.48, if any { accent() } else { accent_dim() }, WHITE, Act::Do("old-add", self.x.old.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join("\n")));
-        h
-    }
-    pub fn old_do(&mut self, what: &str, arg: &str) -> bool {
-        match what {
-            "old-tick" => if !self.x.old_off.remove(arg) { self.x.old_off.insert(arg.into()); },
-            "old-none" => self.send(Cmd::OldServers(None)),
-            "old-add" => { let v: Vec<String> = arg.lines().filter(|d| !self.x.old_off.contains(*d)).map(String::from).collect(); if !v.is_empty() { self.send(Cmd::OldServers(Some(v))); } }
-            _ => return false,
-        }
-        true
     }
 
     /// A server's picture (as it was when you were last there), or its initial.

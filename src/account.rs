@@ -5,8 +5,9 @@
 //!   accounts/<fingerprint>/account.json    the username (not secret)
 //!   active_account                         which one signs in
 //!   accounts/<fingerprint>/servers.json    that account's saved servers
-//!   chriscord_servers.json                 one list for every account, as it
-//!                                          was before: only ever read now
+//!
+//! A chriscord_servers.json, one list for every account as it was before, is
+//! deleted when it's seen: it has join keys in it.
 
 use crate::crypto::{self, argon2::argon2id, mldsa, mlkem, Aead};
 use crate::util::{self, config_dir, hex, unhex, unhex_n, Res};
@@ -196,52 +197,28 @@ pub fn create(username: &str, pass: &str) -> Res<Identity> {
 pub struct Server { pub domain: String, pub key: String, pub name: String, pub user: String, /** The server's own name, and yours for it. */ pub own: String, pub custom: String }
 
 static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-fn old_path() -> PathBuf { config_dir().join("chriscord_servers.json") }
 /// (Not signed in, there's no list: it has to be someone's.)
 fn servers_path(slug: &str) -> Option<PathBuf> { (!slug.is_empty() && ![".", ".."].contains(&slug) && !slug.contains(['/', '\\'])).then(|| accounts_dir().join(slug).join("servers.json")) }
 fn write_servers(p: &Path, v: Vec<Json>) { if let Err(e) = util::write_atomic(p, Json::Arr(v).pretty().as_bytes()) { crate::log!("saving the server list: {e}"); } }
 
-/// An account's own servers. The first time, they're taken from the old list
-/// everyone here shared: those it last joined under its own name or, if it's
-/// the only account here, all of them. That list's left as it was, and
-/// what's still in it is offered (old_servers).
+/// An account's own servers; none, the first time. The old list everyone here
+/// shared isn't carried over: it gave one account's servers to the next.
 pub fn servers_json(slug: &str) -> Vec<Json> {
     let Some(p) = servers_path(slug) else { return vec![] };
     let _one = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    remove_old_lists();
     if p.exists() { return read_json(&p).map(|j| j.arr().to_vec()).unwrap_or_default(); }
-    let (name, only) = (meta(slug).s("username").to_lowercase(), list().len() <= 1);
-    let mine: Vec<Json> = old_json().into_iter().filter(|s| only || !name.is_empty() && s.s("last_username").trim().to_lowercase() == name).collect();
-    write_servers(&p, mine.clone());
+    write_servers(&p, vec![]);
+    // (An online account's come back with the next sync, rather than count as removed.)
     crate::cloud::forget_servers(slug);
-    mine
+    vec![]
+}
+/// And what the offer to choose from that list left behind.
+fn remove_old_lists() {
+    let _ = std::fs::remove_file(config_dir().join("chriscord_servers.json"));
+    for a in list() { let _ = std::fs::remove_file(accounts_dir().join(a.slug).join("old_servers_dismissed")); }
 }
 pub fn save_servers(slug: &str, v: Vec<Json>) { if let Some(p) = servers_path(slug) { let _one = FILES.lock().unwrap_or_else(|e| e.into_inner()); write_servers(&p, v); } }
-
-fn old_json() -> Vec<Json> { read_json(&old_path()).map(|j| j.arr().to_vec()).unwrap_or_default() }
-fn not_mine(slug: &str) -> PathBuf { accounts_dir().join(slug).join("old_servers_dismissed") }
-fn old_left(slug: &str) -> Vec<Json> {
-    if slug.is_empty() || not_mine(slug).exists() { return vec![]; }
-    let key = |j: &Json| crate::cloud::server_key(j.get("domain").str());
-    let mut have: std::collections::HashSet<String> = servers_json(slug).iter().map(key).collect();
-    old_json().into_iter().filter(|s| !s.s("domain").is_empty() && have.insert(key(s))).collect()
-}
-/// What's in the old list and not in this account's, for it to choose from.
-pub fn old_servers(slug: &str) -> Vec<Server> { old_left(slug).iter().map(|j| Server { key: String::new(), ..server(j) }).collect() }
-/// Adds those of them that are this account's, join keys and all.
-pub fn take_old_servers(slug: &str, which: &[String]) {
-    let mut v = servers_json(slug);
-    // (The name with one is of whoever last joined it, maybe not this account:
-    // it's filled in on connecting.)
-    v.extend(old_left(slug).into_iter().filter(|s| which.contains(&s.s("domain"))).map(|mut s| { s.set("last_username", ""); s }));
-    save_servers(slug, v);
-    no_old_servers(slug); // (those not chosen are some other account's)
-}
-/// None of the rest are: this account isn't asked again. Once none will be,
-/// the old list goes: it has join keys in it, and no more use.
-pub fn no_old_servers(slug: &str) {
-    if servers_path(slug).is_none() || util::write_atomic(&not_mine(slug), b"1").is_err() { return; }
-    if list().iter().all(|a| not_mine(&a.slug).exists()) { let _one = FILES.lock().unwrap_or_else(|e| e.into_inner()); let _ = std::fs::remove_file(old_path()); }
-}
 
 pub fn servers(slug: &str) -> Vec<Server> { servers_json(slug).iter().map(server).collect() }
 fn server(j: &Json) -> Server {
@@ -297,37 +274,24 @@ fn own_lists() {
     let _ = std::fs::remove_dir_all(&d);
     unsafe { std::env::set_var("CHRISCORD_CONFIG", &d) };
     let acc = |slug: &str, name: &str| { util::write_atomic(&d.join("accounts").join(slug).join("identity.json"), b"{}").unwrap(); change_meta(slug, |j| { j.set("username", name); }).unwrap(); };
-    let one = |d: &str, u: &str| jobj! { "domain": d, "server_key": format!("key-{d}"), "display_name": d, "last_username": u };
-    let old = Json::Arr(vec![one("a.net", "Ann"), one("https://b.net", "bob"), one("c.net", ""), one("d.net", "ann ")]).pretty();
-    util::write_atomic(&d.join("chriscord_servers.json"), old.as_bytes()).unwrap();
     let names = |v: Vec<Server>| v.iter().map(|s| s.domain.clone()).collect::<Vec<_>>().join(" ");
+    let old = d.join("chriscord_servers.json");
+    util::write_atomic(&old, br#"[{"domain":"a.net","server_key":"k","last_username":"ann"}]"#).unwrap();
     acc("aaaa", "ann"); acc("bbbb", "bob");
+    util::write_atomic(&d.join("accounts/bbbb/old_servers_dismissed"), b"1").unwrap();
     // What was synced before isn't taken for removed since.
     util::write_atomic(&d.join("accounts/aaaa/cloud.json"), br#"{"server":"x","vault_version":3,"base":{"servers":{"a.net":"h"},"settings":"s"}}"#).unwrap();
-    assert_eq!((names(servers("aaaa")), names(old_servers("aaaa"))), ("a.net d.net".into(), "https://b.net c.net".into()));
+    assert!(servers("aaaa").is_empty() && d.join("accounts/aaaa/servers.json").exists(), "the shared list isn't carried over");
+    assert!(!old.exists() && !d.join("accounts/bbbb/old_servers_dismissed").exists(), "and goes");
     let st = crate::cloud::state("aaaa");
     assert!(st.get("base").get("servers").is_null() && st.get("base").s("settings") == "s" && st.i("vault_version") == 3);
-    assert_eq!(names(servers("bbbb")), "https://b.net");
-    assert!(old_servers("aaaa").iter().all(|s| s.key.is_empty()), "no join keys in what's offered");
     // One's are never the other's.
-    note_server("aaaa", "new.net", "k", "New", "ann");
-    remove_server("aaaa", "a.net");
-    assert_eq!((names(servers("aaaa")), names(servers("bbbb"))), ("d.net new.net".into(), "https://b.net".into()));
-    // Chosen from the old list: with its key. One that's there by another address isn't offered.
-    take_old_servers("bbbb", &["c.net".into(), "nowhere".into()]);
-    assert_eq!(servers("bbbb").iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["key-https://b.net", "key-c.net"]);
-    note_server("aaaa", "http://C.net/", "k", "C", "ann");
-    assert_eq!((names(old_servers("bbbb")), names(old_servers("aaaa"))), ("".into(), "a.net https://b.net".into()));
+    note_server("aaaa", "new.net", "k", "New", "ann"); note_server("aaaa", "d.net", "k", "D", "ann"); note_server("bbbb", "b.net", "k", "B", "bob");
+    remove_server("aaaa", "new.net");
+    assert_eq!((names(servers("aaaa")), names(servers("bbbb"))), ("d.net".into(), "b.net".into()));
     // Nobody signed in: nothing, and nothing written.
-    save_servers("", vec![one("x", "")]); save_servers("../x", vec![one("x", "")]);
-    assert!(servers("").is_empty() && old_servers("").is_empty() && !d.join("servers.json").exists() && !d.join("x").exists());
-    assert_eq!(std::fs::read_to_string(d.join("chriscord_servers.json")).unwrap(), old, "the old list's left alone");
-    // …until they've all chosen.
-    no_old_servers("aaaa");
-    assert!(!d.join("chriscord_servers.json").exists());
-    util::write_atomic(&d.join("chriscord_servers.json"), old.as_bytes()).unwrap();
-    // The only account here: all of them are its own.
-    std::fs::remove_dir_all(d.join("accounts")).unwrap(); acc("cccc", "cat");
-    assert_eq!(servers("cccc").len(), 4);
+    let x = || vec![jobj! { "domain": "x" }];
+    save_servers("", x()); save_servers("../x", x());
+    assert!(servers("").is_empty() && !d.join("servers.json").exists() && !d.join("x").exists());
     let _ = std::fs::remove_dir_all(&d);
 }

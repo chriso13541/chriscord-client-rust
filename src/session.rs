@@ -59,8 +59,6 @@ pub enum Cmd {
     Rooms,
     /// Leaves the server on screen for good.
     LeaveServer,
-    /// Of the servers every account here shared: these are this one's (None: none are).
-    OldServers(Option<Vec<String>>),
     Open(String),
     Older { board: String, before: String },
     /// Files are descriptions from Ev::Uploaded. Answered with Sent or
@@ -151,8 +149,8 @@ pub enum Ev {
     Unlocked(String),
     Failed(String),
     LoggedOut,
-    /// This account's, and those it's offered from the old list.
-    Servers(Vec<Server>, Vec<Server>),
+    /// This account's.
+    Servers(Vec<Server>),
     Connecting(String),
     ConnectFailed(String),
     Connected { domain: String, name: String, me: String },
@@ -563,11 +561,6 @@ impl Core {
                 match r { Err(e) => { self.ui(Ev::ConnectFailed(e.msg)); if shown && self.live.is_none() && self.away.is_some() { self.come_back(); } } Ok(()) => if let Some(i) = inv.filter(|i| !i.secret.is_empty()) { self.join_list(i.secret) } }
             }
             Cmd::Disconnect => { if self.in_call() && self.away.is_none() { self.away = self.live.take(); } self.live = None; self.ui(Ev::Left); self.show_servers(); }
-            Cmd::OldServers(which) => {
-                match which { Some(v) => account::take_old_servers(self.slug(), &v), None => account::no_old_servers(self.slug()) }
-                self.show_servers();
-                self.cmd(Cmd::Sync);
-            }
             Cmd::LeaveServer => {
                 let Some(l) = &mut self.live else { return };
                 let domain = l.domain.clone();
@@ -673,7 +666,7 @@ impl Core {
 
     /// The account that's signed in ("": none).
     fn slug(&self) -> &str { self.id.as_ref().map_or("", |i| &i.id[..16]) }
-    fn show_servers(&self) { let s = self.slug(); self.ui(Ev::Servers(account::servers(s), account::old_servers(s))); }
+    fn show_servers(&self) { let s = self.slug(); self.ui(Ev::Servers(account::servers(s))); }
 
     fn signed_in(&mut self, r: Res<Identity>, keep: bool) {
         match r {

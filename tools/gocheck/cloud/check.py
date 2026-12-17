@@ -34,10 +34,10 @@ b.say("logout"); b.wait("accounts"); b.p.kill(); b = R("rb"); b.wait("accounts")
 c = R("rc"); c.say(f"signin rusty third-password {g['recovery']}"); r3 = c.wait(r'recovery Ok\("(.*)"\)').group(1); c.wait("unlocked rusty"); ok("recovered here with the key the Go client made")
 g = G("g3", "signin", "rusty", "third-password"); assert g["account"].split()[0] == key and G("g4", "recover", "rusty", r3, "fourth-password")["account"].split()[0] == key; ok("the Go client takes the new password, and the new recovery key"); c.p.kill()
 S = lambda d, u, k="key": {"domain": d, "server_key": k + "-" + d, "display_name": d.title(), "last_username": u}
-# An online account from before: what it synced stays, and nobody else's servers (or their join keys) go with it.
+# An online account from before lists were per account: what it synced comes back, and nothing from the shared list (or its join keys) goes with it.
 f = R("re"); f.say("create bob passphrase1"); f.wait("^servers "); f.p.kill(); f = R("rf"); f.say("signin rusty fourth-password"); f.wait("synced Ok"); f.p.kill(); p = f"{t}/rf/accounts/{slug}"; mine = json.load(open(f"{p}/servers.json")); assert [s["domain"] for s in mine] == ["rust.example.com"], mine
 os.remove(f"{p}/servers.json"); shutil.copytree(f"{t}/re/accounts", f"{t}/rf/accounts", dirs_exist_ok=True); json.dump([S("bobs-secret.net", "bob"), S("extra.net", "rusty")], open(f"{t}/rf/chriscord_servers.json", "w"))
-f = R("rf"); f.wait("unlocked rusty"); f.wait("synced Ok"); f.p.kill(); got = sorted(s["domain"] for s in json.load(open(f"{p}/servers.json"))); assert got == ["extra.net", "rust.example.com"], got
+f = R("rf"); f.wait("unlocked rusty"); f.wait("synced Ok"); f.p.kill(); got = sorted(s["domain"] for s in json.load(open(f"{p}/servers.json"))); assert got == ["rust.example.com"] and not os.path.exists(f"{t}/rf/chriscord_servers.json"), got
 g = G("g9", "signin", "rusty", "fourth-password"); assert sorted(s["domain"] for s in json.loads(g["servers"])) == got and "secret" not in g["servers"], g["servers"]; ok("an online account keeps what it synced, and never gets another account's servers")
 # Put online by the Go client; signed in to here.
 g = G("g5", "link", "passphrase2", "gopher", "go@example.com", "first-password"); key = g["account"].split()[0]
@@ -47,15 +47,12 @@ assert d.file("client-settings.json")["notes"]["a"] == [1, 2.5, "<&>"] and d.fil
 p = f"{t}/rd/accounts/{key[:16]}/client-settings.json"; j = json.load(open(p)); j["spellcheck"] = True; time.sleep(1.1); json.dump(j, open(p, "w")); d.say("sync"); d.wait("synced Ok")
 g = G("g5", "signin", "gopher", "first-password"); s = json.loads(g["settings"]); assert s["spellcheck"] is True and s["notes"]["a"] == [1, 2.5, "<&>"], s; ok("a setting changed here reaches the Go client, the rest untouched"); d.p.kill()
 # Accounts in one folder each have their own servers, and both clients make the same of the list they used to share.
-old = [S("a.net", "Ann"), S("https://b.net", "bob"), S("c.net", ""), S("A.net/", "bob"), {**S("e.net", "ann"), "custom_name": "Mine"}]
-two = f"{t}/two/chriscord"; e = R("two/chriscord"); e.say("create ann passphrase1"); ann = e.wait("slug (.*)").group(1)[:16]; e.say("create bob passphrase1"); bob = e.wait("slug (.*)").group(1)[:16]; e.wait("unlocked bob"); e.wait("^servers "); e.p.kill()
-for a_ in (ann, bob): os.remove(f"{two}/accounts/{a_}/servers.json")
-json.dump(old, open(f"{two}/chriscord_servers.json", "w")); shutil.copytree(f"{t}/two", f"{t}/two2"); want = {}
-for who, slug_ in (("ann", ann), ("bob", bob)):
-    g = G("two", "lists", slug_); want[who] = ([s["domain"] for s in json.loads(g["servers"])], [s["domain"] for s in json.loads(g["old"]) or []])
-    r = R("two2/chriscord"); r.say(f"unlock {slug_} passphrase1"); m = r.wait(r"^servers (.*) \| old (.*)"); assert (m[1].split(), m[2].split()) == want[who], (m[0], want[who])
-    r.p.kill(); assert json.load(open(f"{two}/accounts/{slug_}/servers.json")) == json.load(open(f"{two}2/accounts/{slug_}/servers.json".replace("/two/chriscord2", "/two2/chriscord"))), "the files differ"
-ok(f"a shared list's split the same way by both: {want}")
-r = R("two/chriscord"); r.say(f"unlock {ann} passphrase1"); r.wait("^servers "); r.say("oldservers https://b.net"); m = r.wait(r"^servers (.*) \| old (.*)"); assert m[1].split() == want["ann"][0] + ["https://b.net"] and not m[2]; assert os.path.exists(f"{two}/chriscord_servers.json"); r.say("logout"); r.wait("accounts"); r.p.kill()
-g = G("two", "lists", ann); assert json.loads(g["servers"])[-1]["server_key"] == "key-https://b.net" and not json.loads(g["old"]), g; assert json.loads(G("two", "lists", bob)["old"]); assert json.loads(g["servers"])[-1]["last_username"] == ""; r = R("two/chriscord"); r.say(f"unlock {bob} passphrase1"); r.wait("^servers "); r.say("oldservers"); r.wait("^servers .*old $"); r.p.kill(); assert not os.path.exists(f"{two}/chriscord_servers.json"); ok("what's added back or turned down here is so for the Go client, and only for that account")
+two = f"{t}/two/chriscord"; e = R("two/chriscord"); e.say("create ann passphrase1"); ann = e.wait("slug (.*)").group(1)[:16]; e.wait("^servers "); e.p.kill()
+for who in ("Go", "Rust"):
+    if os.path.exists(f"{two}/accounts/{ann}/servers.json"): os.remove(f"{two}/accounts/{ann}/servers.json")
+    json.dump([S("a.net", "ann"), S("b.net", "bob")], open(f"{two}/chriscord_servers.json", "w")); open(f"{two}/accounts/{ann}/old_servers_dismissed", "w").write("1")
+    if who == "Go": assert json.loads(G("two", "lists", ann)["servers"]) == []
+    else: r = R("two/chriscord"); r.say(f"unlock {ann} passphrase1"); assert not r.wait("^servers (.*)").group(1).strip(); r.p.kill()
+    assert json.load(open(f"{two}/accounts/{ann}/servers.json")) == [] and not os.path.exists(f"{two}/chriscord_servers.json") and not os.path.exists(f"{two}/accounts/{ann}/old_servers_dismissed"), who
+ok("the old shared list goes, and isn't carried over, by either")
 print("All passed")

@@ -87,7 +87,7 @@ fn cli() {
     let out = move |e: Ev| match e {
         Ev::Accounts { list, .. } => println!("accounts {}", list.iter().map(|a| format!("{}={}", a.slug, a.username)).collect::<Vec<_>>().join(" ")),
         Ev::Unlocked(u) => println!("unlocked {u}"),
-        Ev::Servers(s, old) => println!("servers {} | old {}", s.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join(" "), old.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join(" ")),
+        Ev::Servers(s) => println!("servers {}", s.iter().map(|s| s.domain.as_str()).collect::<Vec<_>>().join(" ")),
         Ev::Peeked(id, _, r) => println!("peeked {id} {}", match r { Ok((d, n)) => format!("{} of {n}: {}", d.len(), util::hex(&crypto::sha256(&d))), Err(e) => e }),
         Ev::Failed(w) | Ev::ConnectFailed(w) => println!("failed {w}"),
         Ev::Connected { domain, name, me } => println!("connected {domain} {name:?} as {me}"),
@@ -181,7 +181,6 @@ fn cli() {
             "signin" => Cmd::Online_ { user: n(), pass: n(), recovery: n(), keep: true, stop: Default::default() },
             "goonline" => Cmd::GoOnline { name: n(), email: n(), pass: n() },
             "sync" => Cmd::Sync,
-            "oldservers" => { let v: Vec<String> = a.split_whitespace().map(String::from).collect(); Cmd::OldServers((!v.is_empty()).then_some(v)) }
             "leaveserver" => Cmd::LeaveServer,
             "logout" => Cmd::LogOut,
             "edit" => Cmd::Edit { board: n(), id: n(), text: n() },

@@ -70,11 +70,9 @@ func main() {
 		check(a.cloud.Sync())
 		fmt.Println("recovery", k)
 		show(acct)
-	case "lists": // an account's slug: its servers, and those it's offered
-		mine := loadServers(arg[1])
-		sv, _ := json.Marshal(mine)
-		old, _ := json.Marshal(oldServersFor(arg[1], mine))
-		fmt.Printf("servers %s\nold %s\n", sv, old)
+	case "lists": // an account's slug: its servers
+		sv, _ := json.Marshal(loadServers(arg[1]))
+		fmt.Printf("servers %s\n", sv)
 	case "signin":
 		acct, err := a.cloud.SignIn(arg[1], arg[2])
 		check(err)
