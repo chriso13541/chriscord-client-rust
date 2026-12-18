@@ -94,6 +94,14 @@ const HAN: [(&str, [&[&str]; 2]); 4] = [
     ("CNS", [&["Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC", "WenQuanYi Micro Hei", "Droid Sans Fallback"], &["Noto Serif CJK TC", "Noto Serif TC", "Source Han Serif TC", "PMingLiU", "MingLiU", "PMingLiU-ExtB", "MingLiU-ExtB", "Songti TC", "AR PL UMing TW"]]),
     ("Korea", [&["Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans K", "Malgun Gothic", "Apple SD Gothic Neo", "Gulim", "Dotum", "NanumGothic", "UnDotum", "Baekmuk Gulim"], &["Noto Serif CJK KR", "Noto Serif KR", "Source Han Serif K", "Batang", "AppleMyungjo", "NanumMyeongjo", "UnBatang", "Baekmuk Batang"]]),
 ];
+/// Any font here with that script's characters, if none goes by a name that's
+/// known: an upright one, as near that weight as there is.
+fn has_it<'a>(db: &'a cosmic_text::fontdb::Database, script: &str, wish: cosmic_text::fontdb::Weight) -> Option<&'a cosmic_text::fontdb::FaceInfo> {
+    let need = match script { s if s.starts_with("Japan") => "のア日語", s if s.starts_with("GB") => "国语这", s if s.starts_with("CNS") => "國語這", _ => "한글" };
+    let mut all: Vec<_> = db.faces().collect();
+    all.sort_by_key(|x| (x.style != cosmic_text::fontdb::Style::Normal, x.monospaced, x.weight.0.abs_diff(wish.0)));
+    all.into_iter().find(|x| db.with_face_data(x.id, |d, i| swash::FontRef::from_index(d, i as usize).is_some_and(|f| need.chars().all(|c| f.charmap().map(c) != 0))).unwrap_or(false))
+}
 type Font = (hayro::hayro_interpret::font::FontData, u32);
 /// A font for one that isn't in the file. The usual fourteen, or something
 /// like it, come with the app; Chinese, Japanese and Korean ones are the
@@ -115,7 +123,7 @@ fn stand_in(q: &hayro::hayro_interpret::font::FontQuery) -> Option<Font> {
     let order = if book { [serif, plain] } else { [plain, serif] };
     let wish = if f.is_bold || f.font_weight >= 600 || name.contains("bold") { Weight::BOLD } else { Weight::NORMAL };
     let face = order.into_iter().copied().flatten().find_map(|n| db.faces().filter(|x| x.families.iter().any(|y| y.0.eq_ignore_ascii_case(n))).min_by_key(|x| x.weight.0.abs_diff(wish.0)));
-    let Some(face) = face else { return or() };
+    let Some(face) = face.or_else(|| has_it(db, of.trim_start_matches("Adobe"), wish)) else { return or() };
     let data = match &face.source { Source::File(p) | Source::SharedFile(p, _) => std::fs::read(p).ok()?, Source::Binary(b) => (**b).as_ref().to_vec() };
     Some((Arc::new(data), face.index))
 }

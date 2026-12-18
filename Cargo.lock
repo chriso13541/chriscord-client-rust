@@ -634,6 +634,7 @@ dependencies = [
  "rustls-native-certs",
  "softbuffer",
  "str0m",
+ "swash",
  "time",
  "unicode-normalization",
  "unicode-script",

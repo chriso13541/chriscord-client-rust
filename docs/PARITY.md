@@ -159,7 +159,7 @@ than 25 seconds and, on Linux, can't have more than 3 GB. So a PDF made to crash
 ends that, and the chat says it couldn't be shown. Links, forms and scripts do nothing. A page takes
 about 20 ms, and the process some 20 MB, gone when the viewer's closed. Zoomed far in, only the part on
 screen is drawn. Chinese, Japanese and Korean fonts that a PDF names without having inside are stood in for by
-the computer's own (`stand_in`); on a computer with none, those characters are left out. That first page takes
+the computer's own (`stand_in`): one known by name, or any that has the characters; on a computer with none, those characters are left out. That first page takes
 about 0.2 to 0.7 s and the process up to 170 MB, for the fonts.
 
 ## How videos play
